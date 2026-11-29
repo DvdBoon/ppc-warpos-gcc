@@ -86,9 +86,32 @@ a 98305-byte `.stabstr`. `strip --strip-debug` followed by `ranlib` took
 because the linker script does not collect those sections; their only
 strippable content is the `HUNK_SYMBOL` blocks, which `ld -s` removes.
 
-## What this repository does not contain
+## binutils/ — the hunk linker
 
-Producing an AmigaOS hunk executable from gcc output needs changes to
-**binutils** as well — a `powerpc-amigaos` target in BFD and ld that writes
-hunk directly, with no `elf2exe2` or `elf2exe3` step. Those live separately
-and are not part of this repository.
+The gcc side alone does not produce an AmigaOS executable. `binutils/` holds a
+seven-patch series adding a `powerpc-amigaos` target to BFD and ld, so GNU ld
+writes a hunk executable carrying its own load-time relocations directly from
+gcc's ELF32 PowerPC objects — no `elf2exe2`, no `elf2exe3`.
+
+The series is against **binutils 2.46.0**, specifically commit `a50544a9` of
+bebbo's amiga binutils-gdb, because that tree already carries the Amiga hunk
+backend (`bfd/amigaos.c`, `bfd/amigaoslink.c`) that these patches extend.
+Note that the MorphOS SDK's own binutils is 2.33.1 and contains no hunk
+backend at all, so the series does not apply there as it stands.
+
+    git am binutils/*.patch
+
+Applying all seven with `git apply` at once fails, since later patches touch
+lines earlier ones changed; they have to go on in sequence.
+
+What they do, in order: add the target and route ELF inputs through the amiga
+backend; enable the backend's debug output; make an inexpressible relocation
+fail the link instead of silently writing a bad file; apply PPC branch
+relocations as `H_PC26`; stop the backend claiming `SEC_MERGE` support, which
+had been dropping every string literal from the output; align the
+`.init`/`.fini`/`.ctors`/`.dtors` lists; and keep `.sdata.DW.ref.*` in the
+code hunk with `.eh_frame`.
+
+The last three share one cause worth knowing when reading this code: LoadSeg
+places each hunk independently, so a PC-relative reference only survives if
+both ends sit in the same hunk.

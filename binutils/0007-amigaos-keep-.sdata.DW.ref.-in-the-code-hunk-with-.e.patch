@@ -1,0 +1,55 @@
+From 7b1e99c4467007d005a664b487dca612c0831536 Mon Sep 17 00:00:00 2001
+From: Dennis van der Boon <dennisvdboon@gmail.com>
+Date: Sun, 29 Nov 2026 11:53:06 +0100
+Subject: [PATCH 7/7] amigaos: keep .sdata.DW.ref.* in the code hunk with
+ .eh_frame
+
+C++ could not be linked: the .eh_frame CIE reaches
+DW.ref.__gxx_personality_v0 with a PC-relative word, and gcc gives that
+word a section of its own, .sdata.DW.ref.__gxx_personality_v0.  That
+name was claimed by *(SORT_BY_NAME(.sdata.*)) in .data while .eh_frame
+sits in .text, so the two ends landed in different hunks and the
+reference could not be expressed:
+
+  .sdata.DW.ref.__gxx_personality_v0 reloc for
+    DW.ref.__gxx_personality_v0 is out of range: 00000000
+  relocation "DW.ref.__gxx_personality_v0+0x0 (type RELRELOC32)"
+    goes out of range
+  final link failed
+
+This is the same rule the .got2 comment below it already states, and
+the third place it has bitten: LoadSeg places each hunk independently,
+so a PC-relative reference only survives inside one hunk.  .text comes
+before .data in the script, so collecting the pattern there takes it
+away from the later wildcard.
+
+Verified: a C++ program using std::mutex::try_lock,
+std::timed_mutex::try_lock_for and std::recursive_timed_mutex::try_lock_for
+links to a 242964-byte hunk executable, ld exit 0, no diagnostics, five
+hunks (68/d942/1cd/17f/154 longs).  Before this it stopped on the
+refusal above.  The libraries it links against were rebuilt with
+-mrelocatable for the occasion -- libgcc.a, libstdc++.a, libsupc++.a and
+libc.a all report zero ADDR16_HA and ADDR16_LO -- and the executable has
+not yet been run on hardware.
+
+Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+---
+ ld/scripttempl/amiga.sc | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/ld/scripttempl/amiga.sc b/ld/scripttempl/amiga.sc
+index 55a7e12a..843e6199 100644
+--- a/ld/scripttempl/amiga.sc
++++ b/ld/scripttempl/amiga.sc
+@@ -29,6 +29,11 @@ SECTIONS
+     *(.init)
+     . = ALIGN(4);
+     *(.fini)
++    /* The .eh_frame CIE reaches DW.ref.__gxx_personality_v0 with a
++       PC-relative word, and gcc gives that word its own .sdata.DW.ref.*
++       section.  Same hunk rule as .got2 below: it has to share the hunk
++       with .eh_frame or the reference cannot be expressed.  */
++    *(SORT_BY_NAME(.sdata.DW.ref.*))
+     *(.eh_frame)
+     *(.gcc_except_table*)
+     *(SORT_BY_NAME(.list___EH_FRAME*))

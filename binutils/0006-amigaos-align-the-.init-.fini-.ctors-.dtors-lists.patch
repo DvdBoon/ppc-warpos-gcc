@@ -1,0 +1,48 @@
+From 74c03c8737f13f63552b68fddef0cc3aebe22c52 Mon Sep 17 00:00:00 2001
+From: Dennis van der Boon <dennisvdboon@gmail.com>
+Date: Sun, 29 Nov 2026 01:40:58 +0100
+Subject: [PATCH 6/7] amigaos: align the .init/.fini/.ctors/.dtors lists
+
+These four input sections have alignment 1, so the preceding output
+section contents could leave the list starting on an odd boundary.  In a
+full libc link the .ctors label landed at 0x6d76 with a two-byte *fill*
+inserted before the first entry, which skews every field in the list:
+the startup code read each function pointer and priority two bytes out
+of step.
+
+Dennis's crash dump showed CTR holding 0x00AA0000 - priority 170 read at
+the wrong offset, branched to as an address.  With these ALIGN(4)
+directives in place he reported "last build did not crash but also no
+output", so the constructor loop runs to completion; the missing output
+had a separate cause, fixed in the preceding commit.
+
+Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+---
+ ld/scripttempl/amiga.sc | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/ld/scripttempl/amiga.sc b/ld/scripttempl/amiga.sc
+index 2d229a4a..55a7e12a 100644
+--- a/ld/scripttempl/amiga.sc
++++ b/ld/scripttempl/amiga.sc
+@@ -25,7 +25,9 @@ SECTIONS
+     *(.data.rel.ro*)
+     *(.gnu.linkonce.t.*)
+     *(.gnu.linkonce.r.*)
++    . = ALIGN(4);
+     *(.init)
++    . = ALIGN(4);
+     *(.fini)
+     *(.eh_frame)
+     *(.gcc_except_table*)
+@@ -52,8 +54,10 @@ SECTIONS
+     ${RELOCATING+__sdata_start = .;}
+     *(.sdata)
+     *(SORT_BY_NAME(.sdata.*))
++    . = ALIGN(4);
+     *(.ctors)
+     *(SORT_BY_NAME(.ctors.*))
++    . = ALIGN(4);
+     *(.dtors)
+     *(SORT_BY_NAME(.dtors.*))
+     ${CONSTRUCTING+CONSTRUCTORS}    

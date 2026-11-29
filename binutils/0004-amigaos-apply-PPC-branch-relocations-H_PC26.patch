@@ -1,0 +1,100 @@
+From fb009631bd37ca3051aaff42a5bda43d61aec884 Mon Sep 17 00:00:00 2001
+From: Dennis van der Boon <dennisvdboon@gmail.com>
+Date: Sun, 29 Nov 2026 00:00:23 +0100
+Subject: [PATCH 4/7] amigaos: apply PPC branch relocations (H_PC26)
+
+A -mrelocatable object is full of 26-bit branches: a call across
+translation units emits R_PPC_PLTREL24, and REL24 and LOCAL24PC appear
+alongside it.  All three share H_PC26's field exactly -- size 4, bitsize
+26, mask 0x03fffffc, pc-relative, signed overflow -- so they map onto it
+rather than merely fitting.
+
+H_PC26 was defined in libamiga.h and had a howto in amigaos.c, and the
+writer handled it, but nothing ever applied one: it was absent from
+amiga_perform_reloc's switch and so fell to the default arm.  Adding the
+case alone is not enough, because my_add_to dispatches on
+r->howto->size and never consults dst_mask: its size-4 path is a whole
+word read-modify-write, which would overwrite a PPC instruction's opcode
+and AA/LK bits.  So H_PC26 gets a masked path of its own -- read the
+displacement under 0x03fffffc, sign-extend from bit 25, add, range-check
+26 bits signed, write back preserving everything outside the mask.
+
+Note the case label had to be placed carefully: "case H_PC8: /* pcrel */"
+followed by "case H_PC32:" occurs in both amiga_perform_reloc and
+aout_perform_reloc, distinguished only by /* fall through */ versus
+// fall through on the preceding line.
+
+Verified on WarpOS hardware.  A two-file -nostdlib -mrelocatable program
+whose entry calls a function in the other unit links to a 2076-byte hunk
+executable with relocation counts 2/4/1/1, the trace showing the branch
+patched as "add_value (H_PC26, disp=56)", and returns 125 -- the value a
+native build of the same sources returns.  The earlier single-file test
+still links byte-identically and still returns 87.
+
+Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+---
+ bfd/amigaoslink.c | 37 +++++++++++++++++++++++++++++++++++++
+ 1 file changed, 37 insertions(+)
+
+diff --git a/bfd/amigaoslink.c b/bfd/amigaoslink.c
+index 86976026..64b53d18 100644
+--- a/bfd/amigaoslink.c
++++ b/bfd/amigaoslink.c
+@@ -818,6 +818,30 @@ my_add_to (
+ 
+   DPRINT(5,("Entering add_value\n"));
+ 
++  /* H_PC26 is the only masked field this backend applies: a PPC branch
++     displacement in bits 2..25, with the opcode above it and the AA/LK
++     bits below.  The size-based switch further down is a whole-word
++     read-modify-write and would destroy the instruction, so handle it
++     here instead.  */
++  if (r->howto->type == H_PC26)
++    {
++      bfd_vma insn = bfd_getb32 (p);
++      bfd_signed_vma disp = insn & 0x03fffffc;
++
++      if (disp & 0x02000000)		/* sign-extend the 26-bit field */
++	disp -= 0x04000000;
++      disp += add;
++
++      if (disp < -(bfd_signed_vma) 0x02000000
++	  || disp > (bfd_signed_vma) 0x01fffffc)
++	ret = bfd_reloc_overflow;
++      else
++	bfd_putb32 ((insn & ~(bfd_vma) 0x03fffffc) | (disp & 0x03fffffc), p);
++
++      DPRINT(5,("Leaving add_value (H_PC26, disp=%ld)\n", (long) disp));
++      return ret;
++    }
++
+   switch (r->howto->size)
+     {
+     case 1: /* byte size */
+@@ -997,6 +1021,14 @@ amiga_perform_reloc (
+ 	{
+ 	case 1:  r->howto = &howto_table[0]; break; /* ADDR32 -> H_ABS32 */
+ 	case 26: r->howto = &howto_table[3]; break; /* REL32  -> H_PC32  */
++	  /* The three PPC branch relocations share H_PC26's field exactly:
++	     size 4, bitsize 26, mask 0x03fffffc, pc-relative, signed.  Real
++	     library code is full of them -- a cross-unit call under
++	     -mrelocatable emits PLTREL24 -- and with no PLT in a static hunk
++	     link they are ordinary relative branches.  */
++	case 10:				    /* REL24     -> H_PC26 */
++	case 18:				    /* PLTREL24  -> H_PC26 */
++	case 23: r->howto = &howto_table[9]; break; /* LOCAL24PC -> H_PC26 */
+ 	default:
+ 	  bfd_msg ("hunk output: no equivalent for ELF reloc %s (type %u)",
+ 		   r->howto->name, (unsigned) r->howto->type);
+@@ -1049,6 +1081,11 @@ AbsReloc:
+       /* fall through */
+     case H_PC8: /* pcrel */
+     case H_PC32:
++    case H_PC26: /* PPC branch displacement; masked field, see my_add_to.
++		    The BRA.L/BSR.L rewrite below is guarded on H_PC32, so a
++		    26-bit branch does not reach it, and one leaving its output
++		    section is reported out-of-range -- correct for a branch
++		    that cannot span hunks.  */
+       if (bfd_is_abs_section(target_section)) /* Ref to absolute hunk */
+ 	relocation=sym->value;
+       else if (bfd_is_com_section(target_section)) /* Error.. */

@@ -1,0 +1,60 @@
+From 18b2b87f99d3ba64c005455fa318597e7c27e6e0 Mon Sep 17 00:00:00 2001
+From: Dennis van der Boon <dennisvdboon@gmail.com>
+Date: Sun, 29 Nov 2026 01:40:58 +0100
+Subject: [PATCH 5/7] amigaos: do not claim SEC_MERGE support, which drops
+ every string literal
+
+No program linked to a hunk executable could print anything, because
+every string literal in it was zeros.  Measured on diag4.exe, a program
+whose only literals are "Y\n" and "%s": the bytes 59 0a 00 00 25 73 did
+not appear anywhere in the 101156-byte output, and neither did libc's
+own Infinity, NaN, (null) or %d.  What did survive was the vasm-built
+68k stub's strings, which are already hunk format, and newlib's blanks[]
+and zeroes[] arrays - plain .rodata, no merge flag.  Only SHF_MERGE
+sections were lost.
+
+amiga_vec's merge_sections field was true.  It is the capability flag of
+bfd-in2.h:7463, "TRUE if section merging is supported by the backend",
+not a jump-table slot - ELF fills it from TARGET_MERGE_SECTIONS
+(elfxx-target.h:1065), while here it sat as a bare true under an
+unrelated comment.  With it set, merge.c:1067's early return does not
+fire, so merge.c:1070-1077 registers every SEC_MERGE input section and
+marks it SEC_INFO_TYPE_MERGE.  default_indirect_link_order then hands
+each one to _bfd_write_merged_section at linker.c:2801 and returns,
+skipping the bfd_get_relocated_section_contents path this backend
+actually implements.  And merge.c:1115 writes those contents with a raw
+bfd_seek to sec->output_section->filepos + output_offset, its only
+target-aware branch being ELF compression at :1102.  A file position
+means nothing in a hunk file, whose data is interleaved with type and
+size longwords and relocation blocks, so the bytes went elsewhere and
+the hunk kept the zeros its buffer was created with.
+
+The backend has no merged-section writer, so it must not advertise one.
+Clearing the flag returns merge.c at :1068, nothing is marked, and
+.rodata.str1.* copies out like any other section.  The cost is the lost
+deduplication: diag4.exe grows 104 bytes, hunk 1 by 26 longs.
+
+diag4.exe now carries 59 0a 00 00 25 73 at file offset 0x12bdc, in-hunk
+0x129c0, and five occurrences of %s where there were none - diag4's own
+plus four of libc's.  hello4.exe carries "Hello World!".  Not yet run on
+WarpOS hardware.
+
+Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+---
+ bfd/amigaos.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/bfd/amigaos.c b/bfd/amigaos.c
+index 81e952c0..cdf90466 100644
+--- a/bfd/amigaos.c
++++ b/bfd/amigaos.c
+@@ -5004,7 +5004,8 @@ const bfd_target amiga_vec =
+   0,				/* match priority.  */
+ 
+   false, // do not keep unused symbols
+-  true,
++  false, /* merge_sections: the hunk writer has no _bfd_write_merged_section
++            path, so SEC_MERGE sections must be copied verbatim.  */
+   bfd_getb64, bfd_getb_signed_64, bfd_putb64,
+   bfd_getb32, bfd_getb_signed_32, bfd_putb32,
+   bfd_getb16, bfd_getb_signed_16, bfd_putb16, /* data */

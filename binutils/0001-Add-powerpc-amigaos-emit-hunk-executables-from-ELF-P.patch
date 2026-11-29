@@ -1,0 +1,375 @@
+From 20e226b022c670f7fbc14ca31480d7372c29b93a Mon Sep 17 00:00:00 2001
+From: Dennis van der Boon <dennisvdboon@gmail.com>
+Date: Sat, 28 Nov 2026 23:10:27 +0100
+Subject: [PATCH 1/7] Add powerpc-amigaos: emit hunk executables from ELF
+ PowerPC objects
+
+GNU ld can now link gcc's ELF32 PowerPC objects straight into an AmigaOS
+hunk executable carrying its own load-time relocations, with no elf2exe2
+or elf2exe3 conversion step.  Verified on WarpOS hardware: a -nostdlib
+-mrelocatable test program loads, runs and returns its expected exit
+code (87), exercising a relocated .got2 entry, a .data read and a
+relocated pointer dereference.
+
+bfd/amigaos.c
+  Accept bfd_arch_powerpc in amiga_set_arch_mach, default the
+  architecture to powerpc:common, skip .comment/.gnu.attributes when
+  writing load files, and seek to 0 before writing the load-file header
+  (bfd_tell was 25 there, which put the header 25 bytes into the file).
+
+bfd/config.bfd, ld/configure.tgt, ld/emulparams/amiga.sh, gas/configure.tgt
+  A powerpc*-*-amigaos* target reusing the amiga emulation with
+  ARCH=powerpc.  aout_amiga_vec stays in the selvecs because
+  amigaos.c's find_nearest_line and amigaoslink.c's final_link call into
+  it.  The gas entry only lets the tree configure; it does not provide a
+  working PowerPC assembler for this target.
+
+bfd/bfd.c
+  bfd_get_relocated_section_contents dispatches on the input bfd's
+  vector, so ELF inputs reached generic BFD, which keeps output
+  relocations only for a partial link - and a partial link ELF->amiga is
+  refused outright by ld.  Route every input through the output's
+  implementation when writing amiga.
+
+bfd/amigaoslink.c
+  Let ELF inputs select amiga_perform_reloc.  Translate the two
+  relocation types a -mrelocatable object contains, R_PPC_ADDR32 and
+  R_PPC_REL32, onto the same-width amiga howtos, and refuse the rest by
+  name rather than misapplying them: the switch compares against the H_*
+  values of libamiga.h, where the ELF type numbers collide (ADDR16_LO is
+  4 = H_PC8, ADDR16_HA is 6 = H_PC32, REL24 is 10 = H_SD32).  Record
+  compressed_size for ELF sections too, without which insert_long_jumps
+  swapped the bfd_malloc buffer for bfd_alloc pool memory that the caller
+  then free()d.  Add the reloc addend in the same-section PC-relative
+  case, which -mrelocatable's GOT setup depends on, being a same-section
+  REL32 to .got2+0x7ff0.
+
+ld/scripttempl/amiga.sc
+  Place .startup first so a 68k stub becomes hunk 0, and fold
+  .init/.fini/.eh_frame into .text.  Put .got2 inside .text: LoadSeg
+  places each hunk independently, so a PC-relative code-to-GOT reference
+  only survives if both ends share a hunk.  Move the LinkerDB
+  assignments inside .data, since an assignment outside an output section
+  yields an absolute symbol, which amiga_perform_reloc resolves in place
+  with no relocation - leaving the 68k stub to load a link-time constant
+  into r2.
+
+Known limitation: a link against the prebuilt WarpOS C libraries still
+refuses their ADDR16_HA/ADDR16_LO/REL24 relocations, and currently does
+so without failing the link.
+
+Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+---
+ bfd/amigaos.c           | 13 ++++++++---
+ bfd/amigaoslink.c       | 52 ++++++++++++++++++++++++++++++++++++++++-
+ bfd/bfd.c               |  9 ++++++-
+ bfd/config.bfd          |  5 ++++
+ gas/configure.tgt       |  1 +
+ ld/configure.tgt        |  2 ++
+ ld/emulparams/amiga.sh  |  2 +-
+ ld/scripttempl/amiga.sc | 32 ++++++++++++++++++++++++-
+ 8 files changed, 109 insertions(+), 7 deletions(-)
+
+diff --git a/bfd/amigaos.c b/bfd/amigaos.c
+index 32285d5f..81e952c0 100644
+--- a/bfd/amigaos.c
++++ b/bfd/amigaos.c
+@@ -277,7 +277,7 @@ static int amiga_generic_stat_arch_elt PARAMS ((bfd *, struct stat *));
+ static bool amiga_gc_sections (bfd *abfd, struct bfd_link_info *info);
+ 
+ 
+-/* #define DEBUG_AMIGA 1 */
++#define DEBUG_AMIGA 1
+ #if DEBUG_AMIGA
+ #include <stdarg.h>
+ static void
+@@ -474,7 +474,7 @@ amiga_object_p (bfd * abfd)
+ 
+   /* Set default architecture to m68k:68000.  */
+   /* So we can link on 68000 AMIGAs... */
+-  abfd->arch_info = bfd_scan_arch ("m68k:68000");
++  abfd->arch_info = bfd_scan_arch ("powerpc:common");
+ 
+   return _bfd_no_cleanup;
+ }
+@@ -595,6 +595,8 @@ amiga_skip_loadfile_section (const char *name)
+ 	  && (strcmp (name, ".stab") == 0
+ 	      || strcmp (name, ".stabstr") == 0
+ 	      || strcmp (name, ".dwarf2") == 0
++	      || strcmp (name, ".comment") == 0
++	      || strcmp (name, ".gnu.attributes") == 0
+ 	      || amiga_is_lto_section_name (name)));
+ }
+ 
+@@ -2072,6 +2074,9 @@ amiga_write_object_contents (
+       }
+       n[3] = 0;
+       n[4] = n[2] > 0 ? n[2]-1 : 0;
++      if (bfd_seek (abfd, 0, SEEK_SET))
++	return false;
++      DPRINT(5,("PROBE: about to write HUNK_HEADER, bfd_tell=%ld\n", (long)bfd_tell(abfd)));
+       if (!write_longs (n, 5, abfd))
+ 	return false;
+ 
+@@ -4126,6 +4131,8 @@ amiga_set_arch_mach (
+      unsigned long machine)
+ {
+   bfd_default_set_arch_mach(abfd, arch, machine);
++  if (arch == bfd_arch_powerpc)
++    return true;
+   if (arch == bfd_arch_m68k)
+     {
+       switch (machine)
+@@ -4453,7 +4460,7 @@ amiga_archive_p (
+     arelt_size (abfd) = bfd_tell (abfd);
+ 
+   bfd_seek (abfd, 0, SEEK_SET);
+-  abfd->arch_info = bfd_scan_arch ("m68k:68000");
++  abfd->arch_info = bfd_scan_arch ("powerpc:common");
+ 
+   if (amiga_mkarchive (abfd))
+     {
+diff --git a/bfd/amigaoslink.c b/bfd/amigaoslink.c
+index 5f04ab16..a44c3401 100644
+--- a/bfd/amigaoslink.c
++++ b/bfd/amigaoslink.c
+@@ -202,7 +202,8 @@ insert_long_jumps (bfd *abfd, bfd *input_bfd, asection *input_section, struct bf
+ 	  if (lol->type != bfd_indirect_link_order)
+ 	    continue;
+ 	  asection *s = lol->u.indirect.section;
+-	  if (s->owner->xvec->flavour != bfd_target_amiga_flavour && s->owner->xvec->flavour != bfd_target_aout_flavour)
++	  if (s->owner->xvec->flavour != bfd_target_amiga_flavour && s->owner->xvec->flavour != bfd_target_aout_flavour
++	      && s->owner->xvec->flavour != bfd_target_elf_flavour)
+ 	    continue;
+ 
+ //	  printf("%s:%p:%d:%d=%d -> %s:%d:%d\n", s->name, s, (int)s->output_offset, (int)s->rawsize, (int)(s->output_offset + s->rawsize),
+@@ -382,6 +383,11 @@ insert_long_jumps (bfd *abfd, bfd *input_bfd, asection *input_section, struct bf
+       // reset count
+       rel_jumps_count = 0;
+ 
++      DPRINT(5,("ILJ swap test %s: compressed_size=%lu rawsize=%lu\n",
++		input_section->name,
++		(unsigned long) input_section->compressed_size,
++		(unsigned long) input_section->rawsize));
++
+       /* increase memory for the section. */
+       if (input_section->compressed_size < input_section->rawsize)
+ 	{
+@@ -563,6 +569,21 @@ get_relocated_section_contents (
+ 
+   if (bfd_get_flavour (input_bfd) == bfd_target_amiga_flavour)
+     reloc_func = amiga_perform_reloc;
++  else if (bfd_get_flavour (input_bfd) == bfd_target_elf_flavour)
++    {
++      reloc_func = amiga_perform_reloc;
++      /* The data buffer below is allocated and read at rawsize (:583,
++	 :588), and further down size is assigned from rawsize, so an input
++	 arriving with rawsize unset gets a zero-length buffer that
++	 insert_long_jumps and every add_value then write past.  The aout
++	 branch sets it for the same reason.  */
++      DPRINT(5,("ELF input %s: rawsize=%lu size=%lu\n",
++		input_section->name,
++		(unsigned long) input_section->rawsize,
++		(unsigned long) input_section->size));
++      if (!input_section->rawsize)
++	input_section->rawsize = input_section->size;
++    }
+   else if (bfd_get_flavour (input_bfd) == bfd_target_aout_flavour)
+     {
+       reloc_func = aout_perform_reloc;
+@@ -946,6 +967,26 @@ amiga_perform_reloc (
+ 
+   relocation=0; flags=RELOC_SIGNED; copy=false; ret=bfd_reloc_ok;
+ 
++  /* EXPERIMENT (not upstream): an ELF input's howto carries elf32-ppc
++     type numbers, while the switch below compares against the H_* values
++     of libamiga.h:97 -- R_PPC_ADDR32 (1) would read as H_ABS16, and
++     R_PPC_REL32 (26) falls past H_PC26 into default.  Map the two types a
++     -mrelocatable object actually contains onto the amiga howtos of the
++     same width (howto_table indices per amigaos.c:296: 0 = R_ABS32,
++     3 = R_PC32) and refuse the rest rather than misapply it.  */
++  if (bfd_get_flavour (sec->owner) == bfd_target_elf_flavour)
++    {
++      switch (r->howto->type)
++	{
++	case 1:  r->howto = &howto_table[0]; break; /* ADDR32 -> H_ABS32 */
++	case 26: r->howto = &howto_table[3]; break; /* REL32  -> H_PC32  */
++	default:
++	  bfd_msg ("hunk output: no equivalent for ELF reloc %s (type %u)",
++		   r->howto->name, (unsigned) r->howto->type);
++	  return bfd_reloc_notsupported;
++	}
++    }
++
+   DPRINT(5,("%s: size=%u\n",r->howto->name,bfd_get_reloc_size(r->howto)));
+   switch (r->howto->type)
+     {
+@@ -1024,6 +1065,15 @@ AbsReloc:
+ 
+ 	      relocation = sym->value + target_section->output_offset
+ 	    - sec->output_offset - r->address;
++
++	  /* RELA inputs keep the addend in the reloc, not in the field, and
++	     this branch never added it.  PPC -mrelocatable depends on it:
++	     its GOT setup is a same-section REL32 to .got2+0x7ff0, so losing
++	     the addend leaves r30 0x7ff0 low and the GOT loads read garbage.
++	     Gated to ELF because amiga/aout inputs also carry non-zero
++	     addends here and whether they would double-count is unverified.  */
++	  if (bfd_get_flavour (sec->owner) == bfd_target_elf_flavour)
++	    relocation += r->addend;
+ 	}
+       break;
+ 
+diff --git a/bfd/bfd.c b/bfd/bfd.c
+index 4cc12f24..f8470d69 100644
+--- a/bfd/bfd.c
++++ b/bfd/bfd.c
+@@ -2728,7 +2728,14 @@ bfd_get_relocated_section_contents (bfd *abfd,
+   else
+     abfd2 = abfd;
+ 
+-  fn = abfd2->xvec->_bfd_get_relocated_section_contents;
++  /* EXPERIMENT (not upstream): the normal dispatch picks the INPUT's
++     vector, so ELF inputs go to generic BFD, which drops their relocs on
++     a final link.  Route every input through the output's implementation
++     when writing amiga, so amiga_perform_reloc sees them.  */
++  if (bfd_get_flavour (abfd) == bfd_target_amiga_flavour)
++    fn = abfd->xvec->_bfd_get_relocated_section_contents;
++  else
++    fn = abfd2->xvec->_bfd_get_relocated_section_contents;
+ 
+   return (*fn) (abfd, link_info, link_order, data, relocatable, symbols);
+ }
+diff --git a/bfd/config.bfd b/bfd/config.bfd
+index 891f3e00..ea60c593 100644
+--- a/bfd/config.bfd
++++ b/bfd/config.bfd
+@@ -860,6 +860,11 @@ case "${targ}" in
+     targ_defvec=m68k_elf32_vec
+     targ_underscore=yes
+     ;;
++  powerpc*-*-amigaos*)
++    targ_defvec=amiga_vec
++    targ_selvecs="aout_amiga_vec amiga_vec powerpc_elf32_vec"
++    targ_underscore=yes
++    ;;
+   m68*-*-amigaos*)
+     targ_defvec=amiga_vec
+     targ_selvecs="aout_amiga_vec amiga_vec"
+diff --git a/gas/configure.tgt b/gas/configure.tgt
+index 5ce24b9b..9d59541c 100644
+--- a/gas/configure.tgt
++++ b/gas/configure.tgt
+@@ -295,6 +295,7 @@ case ${generic_target} in
+   m68hc12-*-* | m6812-*-*)		fmt=elf ;;
+ 
+   m68*-*-amigaoself*)   	fmt=elf em=amiga ;;
++  ppc-*-amigaos*)			fmt=elf ;;
+   m68*-*-amigaos*)   		fmt=amigahunk em=amiga bfd_gas=yes ;;
+   m68k-*-elf*)				fmt=elf ;;
+   m68k-*-linux-*)			fmt=elf em=linux ;;
+diff --git a/ld/configure.tgt b/ld/configure.tgt
+index 83f49080..6a29cd60 100644
+--- a/ld/configure.tgt
++++ b/ld/configure.tgt
+@@ -490,6 +490,8 @@ m68*-*-haiku*)		targ_emul=m68kelf
+ 			;;
+ m68*-*-amigaoself*)	targ_emul=m68kelfamiga
+ 			;;
++powerpc*-*-amigaos*)	targ_emul=amiga ; targ_extra_ofiles=""
++			;;
+ m68*-*-amigaos*)	targ_emul=amiga ; targ_extra_emuls="amiga_bss"; targ_extra_ofiles=""
+ 			;;			
+ m68*-*-*)		targ_emul=m68kelf
+diff --git a/ld/emulparams/amiga.sh b/ld/emulparams/amiga.sh
+index d7a440e8..d602935f 100644
+--- a/ld/emulparams/amiga.sh
++++ b/ld/emulparams/amiga.sh
+@@ -3,5 +3,5 @@ OUTPUT_FORMAT="amiga"
+ TEXT_START_ADDR=0x0
+ SEGMENT_SIZE=0x0
+ TEMPLATE_NAME=amiga
+-ARCH=m68k
++ARCH=powerpc
+ EMULATION_NAME=amiga
+\ No newline at end of file
+diff --git a/ld/scripttempl/amiga.sc b/ld/scripttempl/amiga.sc
+index a5ead83d..2d229a4a 100644
+--- a/ld/scripttempl/amiga.sc
++++ b/ld/scripttempl/amiga.sc
+@@ -10,6 +10,10 @@ SECTIONS
+ {
+   ${RELOCATING+PROVIDE(___machtype = 0x0);}
+   ${RELOCATING+. = ${TEXT_START_ADDR};}
++  .startup :
++  {
++    *(startup)
++  }
+   .text :
+   {
+     ${RELOCATING+__stext = .;}
+@@ -21,10 +25,19 @@ SECTIONS
+     *(.data.rel.ro*)
+     *(.gnu.linkonce.t.*)
+     *(.gnu.linkonce.r.*)
++    *(.init)
++    *(.fini)
++    *(.eh_frame)
+     *(.gcc_except_table*)
+     *(SORT_BY_NAME(.list___EH_FRAME*))
+     *(SORT_BY_NAME(.list_*))
+     *(.end_of_lists)
++    /* -mrelocatable puts the absolute addresses in .got2 and reaches it
++       from code with a PC-relative reference.  LoadSeg places each hunk
++       independently, so that reference only survives if .got2 shares the
++       code hunk.  */
++    *(.got2)
++    *(SORT_BY_NAME(.got2.*))
+     ${RELOCATING+___datadata_relocs = .;}
+     ${RELOCATING+__etext = .;}
+     ${PAD_TEXT+${RELOCATING+. = ${DATA_ALIGNMENT};}}
+@@ -36,6 +49,13 @@ SECTIONS
+     ${RELOCATING+__sdata = .;}
+     *(.data)
+     *(SORT_BY_NAME(.data.*))
++    ${RELOCATING+__sdata_start = .;}
++    *(.sdata)
++    *(SORT_BY_NAME(.sdata.*))
++    *(.ctors)
++    *(SORT_BY_NAME(.ctors.*))
++    *(.dtors)
++    *(SORT_BY_NAME(.dtors.*))
+     ${CONSTRUCTING+CONSTRUCTORS}    
+     *(SORT_BY_NAME(.dlist___EH_FRAME_OBJECT*))
+     *(SORT_BY_NAME(.dlist_*))
+@@ -43,6 +63,14 @@ SECTIONS
+     *(.data.__EH_FRAME_OBJECT__*)
+     *(.gnu.linkonce.d.*)
+     ${RELOCATING+__edata = .;}
++    /* These must be INSIDE .data: an assignment outside an output
++       section yields an absolute symbol, and amiga_perform_reloc
++       resolves absolute symbols in place with no hunk relocation, so the
++       68k stub's "move.l #_LinkerDB" would load a link-time constant
++       and r2 would not point at the loaded data.  */
++    ${RELOCATING+LinkerDB = __sdata_start + 0x8000;}
++    ${RELOCATING+_LinkerDB = __sdata_start + 0x8000;}
++    ${RELOCATING+___LinkerDB = __sdata_start + 0x8000;}
+   }
+   ${RELOCATING+___data_size = SIZEOF(.data);}
+   .bss :
+@@ -50,6 +78,8 @@ SECTIONS
+     ${RELOCATING+__bss_start = .;}
+     *(.bss)
+     *(.bss.*)
++    *(.sbss)
++    *(SORT_BY_NAME(.sbss.*))
+     *(COMMON)
+     ${RELOCATING+__end = .;}
+   }
+@@ -158,4 +188,4 @@ SECTIONS
+     __debug_str_offsets_end = .;
+   }
+ }
+-EOF
+\ No newline at end of file
++EOF
