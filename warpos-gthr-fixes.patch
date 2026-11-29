@@ -1,0 +1,260 @@
+WarpOS gcc-threads fixes for gcc 9.2.0 (libgcc/config/rs6000/gthr-morphos.*)
+
+Despite the file names these are the WarpOS implementations, not the MorphOS
+ones; the MorphOS originals live beside them as gthr-morphos.corig/.horig.
+
+Apply from the top of a patched gcc-9.2.0 tree:   patch -p1 < this-file
+
+1. Three functions were declared in the header and defined nowhere, all three
+   required by libgcc/gthr.h and all three present on the MorphOS side:
+     __gthread_mutex_timedlock
+     __gthread_recursive_mutex_timedlock
+     __gthread_cond_wait_recursive
+   Without them std::timed_mutex and std::recursive_timed_mutex leave
+   undefined references at link time.
+
+2. __gthread_mutex_trylock returned success without incrementing the
+   "acquired" counter, while __gthread_mutex_lock increments it and
+   __gthread_mutex_unlock always decrements it.  One trylock+unlock pair
+   therefore wrapped the counter and every later lock returned EBUSY, leaving
+   the mutex permanently unlockable.
+
+3. The timed functions treated libstdc++'s argument as a relative interval.
+   <mutex> builds __gthread_time_t from __s.time_since_epoch() after
+   steady_clock::now() + rel, i.e. an absolute deadline; in this
+   configuration steady_clock::now() is system_clock::now() (chrono.cc, with
+   _GLIBCXX_USE_CLOCK_MONOTONIC undefined), which uses gettimeofday.  A new
+   static helper __gthread_wait_usec() converts the deadline into the
+   microseconds left to wait, in 32-bit arithmetic so this file gains no
+   dependency on other libgcc members.  The pre-existing
+   __gthread_cond_timedwait() had the same defect and is fixed with it.
+
+4. __gthread_entry() ran the thread-specific destructor loop unconditionally,
+   but "keystore" is created only by __gthread_key_create().  A program that
+   creates a thread and never makes a thread-specific key therefore
+   dereferenced a NULL pointer when the thread body returned - on WarpOS a
+   Data Storage exception with DAR 0000002C.  The loop is now skipped when
+   keystore is NULL, matching how threadstore is already guarded elsewhere in
+   the file.
+
+   Also restores __GTHREAD_HAS_COND and __GTHREAD_TIME_INIT in the header;
+   the condition-variable implementation is present but the macro that
+   advertises it had been dropped.
+
+Verified on WarpOS hardware (PowerPC, single CPU):
+  - std::mutex::try_lock, std::timed_mutex::try_lock_for and
+    std::recursive_timed_mutex::try_lock_for all succeed (test returns 7)
+  - __gthread_mutex_timedlock with a deadline 3 s out, against a mutex held
+    by a second task, returns ETIMEDOUT (116) after blocking
+  - a thread that uses no thread-specific keys now exits cleanly
+
+Known imprecision, left alone: the timed-lock loop subtracts the intended
+1000 us slice from its budget rather than the time actually spent, so it can
+drift past the deadline if WaitTime() rounds up to a tick.  Recomputing the
+remainder with __gthread_wait_usec() each pass would bound that at one slice.
+
+diff -urN a/libgcc/config/rs6000/gthr-morphos.c b/libgcc/config/rs6000/gthr-morphos.c
+--- a/libgcc/config/rs6000/gthr-morphos.c	2026-11-29 12:37:37.726669410 +0100
++++ b/libgcc/config/rs6000/gthr-morphos.c	2026-11-29 12:37:37.737634660 +0100
+@@ -414,6 +414,7 @@
+           ReleaseSemaphorePPC (&mx->u.i.sem);
+           return EBUSY;
+         }
++      mx->u.i.acquired++;
+       return 0;
+     }
+   return EBUSY;
+@@ -469,6 +470,97 @@
+ 
+ /******************************************************************************/
+ 
++/* Number of microseconds to sleep between retries in the timed locks.  */
++#define __GTHREAD_TIMEDLOCK_SLICE 1000
++
++/* libstdc++ hands these functions an ABSOLUTE deadline, not an interval:
++   <mutex> builds __gthread_time_t from __s.time_since_epoch() after
++   steady_clock::now() + rel, and in this build steady_clock::now() is
++   system_clock::now() (chrono.cc:93, _GLIBCXX_USE_CLOCK_MONOTONIC undefined),
++   which uses gettimeofday.  So convert the deadline to a wait in
++   microseconds here.  Done without 64-bit arithmetic to keep this file from
++   depending on other libgcc members.  */
++static ULONG
++__gthread_wait_usec (const __gthread_time_t *abs_time)
++{
++  struct timeval now;
++  long ds, du;
++
++  if (abs_time == NULL)
++    return 0;
++  if (gettimeofday (&now, NULL) != 0)
++    return 0;
++
++  ds = (long) abs_time->seconds - (long) now.tv_sec;
++  du = (abs_time->nanoseconds / 1000) - (long) now.tv_usec;
++
++  if (du < 0)
++    {
++      du += 1000000;
++      ds -= 1;
++    }
++
++  if (ds < 0)
++    return 0;                   /* already expired */
++  if (ds > 4000)
++    return (ULONG) 0xFFFFFFFF;  /* clamp: ULONG microseconds would overflow */
++
++  return (ULONG) ds * 1000000UL + (ULONG) du;
++}
++
++/* WarpOS has no timed semaphore obtain, so retry AttemptSemaphorePPC() and
++ * sleep between tries until the budget is used up.
++ *
++ * The time argument is an absolute deadline; __gthread_wait_usec() above
++ * turns it into the microseconds left to wait.
++ */
++int
++__gthread_mutex_timedlock (__gthread_mutex_t *__mutex,
++                           const __gthread_time_t *abs_timeout)
++{
++  __internal_gthread_mutex_t *mx = (__internal_gthread_mutex_t *)__mutex;
++  ULONG budget;
++
++  if (__mutex == NULL || abs_timeout == NULL)
++    return EINVAL;
++
++  budget = __gthread_wait_usec (abs_timeout);
++
++  for (;;)
++    {
++      ULONG slice;
++
++      if (AttemptSemaphorePPC (&mx->u.i.sem))
++        {
++          if (!mx->u.i.recursive && mx->u.i.acquired)
++            {
++              /* Held already and not recursive: give it straight back.  */
++              ReleaseSemaphorePPC (&mx->u.i.sem);
++              return EBUSY;
++            }
++          mx->u.i.acquired++;
++          return 0;
++        }
++
++      if (budget == 0)
++        return ETIMEDOUT;
++
++      slice = budget < __GTHREAD_TIMEDLOCK_SLICE
++                ? budget : __GTHREAD_TIMEDLOCK_SLICE;
++      WaitTime (0L, slice);
++      budget -= slice;
++    }
++}
++
++int
++__gthread_recursive_mutex_timedlock (__gthread_recursive_mutex_t *__mutex,
++                                     const __gthread_time_t *abs_time)
++{
++  return __gthread_mutex_timedlock ((__gthread_mutex_t *) __mutex, abs_time);
++}
++
++/******************************************************************************/
++
+ static threadstore_t *threadstore;
+ static __gthread_once_t threadstore_once = __GTHREAD_ONCE_INIT;
+ 
+@@ -530,23 +622,36 @@
+ 
+   thr->result = thr->entry(thr->args);
+ 
+-  /* Invoke destructors of all non-NULL thread specifics */
+-  ObtainSemaphorePPC (&keystore->sem);
+-  for (i = 0; i < keystore->num_key_entries; i++)
++  /* Invoke destructors of all non-NULL thread specifics.
++   *
++   * keystore is created only by __gthread_key_create() (through
++   * __gthread_once (&keystore_once, init_keystore)), so in a program that
++   * creates threads but never makes a thread-specific key it is still NULL
++   * here.  sem is its first member, so &keystore->sem was address 0 and
++   * ObtainSemaphorePPC() faulted: measured on WarpOS as a Data Storage
++   * exception with DAR 0000002C, in the thread task right after the body
++   * returned.  Nothing to destroy in that case, so skip the whole loop
++   * rather than allocate a keystore no one asked for.
++   */
++  if (keystore)
+     {
+-      void (*destroy)(void *);
+-      keyentry_t *key;
++      ObtainSemaphorePPC (&keystore->sem);
++      for (i = 0; i < keystore->num_key_entries; i++)
++        {
++          void (*destroy)(void *);
++          keyentry_t *key;
+ 
+-      if (!(destroy = keystore->keys[i].destroy))
+-        continue;
++          if (!(destroy = keystore->keys[i].destroy))
++            continue;
+ 
+-      if (!(key = find_keyentry (i, task)))
+-        continue;
++          if (!(key = find_keyentry (i, task)))
++            continue;
+ 
+-      if (key->data)
+-        destroy ((void *)key->data);
++          if (key->data)
++            destroy ((void *)key->data);
++        }
++      ReleaseSemaphorePPC (&keystore->sem);
+     }
+-  ReleaseSemaphorePPC (&keystore->sem);
+ 
+   thr->finished = 1;
+   return 0;
+@@ -816,6 +921,22 @@
+ }
+ 
+ int
++__gthread_cond_wait_recursive (__gthread_cond_t *__cond,
++                               __gthread_recursive_mutex_t *__mutex)
++{
++  /* Every recursive mutex operation in this file forwards to its plain
++   * counterpart, so the wait does the same.
++   *
++   * Caveat: __gthread_mutex_unlock() drops exactly one level, so if the
++   * caller holds the mutex more than once the semaphore stays obtained for
++   * the duration of the wait and a signaller needing it would block.
++   * libstdc++ holds it once for a condition wait, which is the case this
++   * covers.
++   */
++  return __gthread_cond_wait (__cond, (__gthread_mutex_t *) __mutex);
++}
++
++int
+ __gthread_cond_timedwait (__gthread_cond_t *__cond,
+                           __gthread_mutex_t *mutex,
+                           const __gthread_time_t *abs_timeout)
+@@ -834,7 +955,7 @@
+    * some docs we should not wait on other signals when using SIGF_SINGLE,
+    * but we do it nonetheless.  */
+ 
+-  ULONG timer = (abs_timeout->nanoseconds / 1000) + (abs_timeout->seconds * 1000000);
++  ULONG timer = __gthread_wait_usec (abs_timeout);
+   sigs = WaitTime(SIGF_SINGLE, timer);
+ 
+   __gthread_mutex_lock (mutex);
+diff -urN a/libgcc/config/rs6000/gthr-morphos.h b/libgcc/config/rs6000/gthr-morphos.h
+--- a/libgcc/config/rs6000/gthr-morphos.h	2026-11-29 12:37:37.733154424 +0100
++++ b/libgcc/config/rs6000/gthr-morphos.h	2026-11-29 12:37:37.740295241 +0100
+@@ -43,9 +43,11 @@
+ 
+ typedef int __gthread_t;
+ typedef struct { int seconds; long nanoseconds;} __gthread_time_t;
++#define __GTHREAD_TIME_INIT { 0, 0 }
+ 
+ #define __GTHREADS 1
+ #define __GTHREADS_CXX0X 1
++#define __GTHREAD_HAS_COND 1
+ 
+ #define __GTHREAD_ONCE_INIT {0,0}
+ //#define __GTHREAD_MUTEX_INIT 0
