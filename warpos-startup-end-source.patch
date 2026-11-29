@@ -1,0 +1,65 @@
+From e92108b84e08b51000d00d449c87aa13c141241d Mon Sep 17 00:00:00 2001
+From: Dennis Boon <dennisvdboon@gmail.com>
+Date: Sun, 29 Nov 2026 18:48:57 +0100
+Subject: [PATCH] startup: add end.S, a source for the terminator object
+
+/gg/ppc-warpos/lib/end.o shipped as a binary dated 2000-03-28 with no
+source anywhere in the tree.  Its whole content is four runs of zeros:
+.init 8 bytes, .fini 8, .ctors 4, .dtors 4, with .text/.data/.bss empty
+and no relocations.  Those close the four lists startupwos.c:94-107
+opens with __initlist, __exitlist, __ctrslist and __dtrslist.
+
+This reproduces it section for section - verified: same sizes, same
+contents, 0 relocations - so the object now has a source that can be
+rebuilt with the rest of the toolchain instead of being a binary nobody
+can regenerate.
+
+Built through --specs=warpup it also carries the relocatable flag the
+stock object lacks (ELF Flags 0x10000 against 0x0), which the stock one
+could not, having been built in 2000.  Note that this makes no
+difference to a link done with the hunk ld: all eight test programs
+come out byte-identical with either object, and the flag-merge error
+the stock one provokes appears 0 times in every hunk-link trace.  It
+matters only to the ppc-morphos-ld path.
+
+Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+---
+ startup/end.S | 26 ++++++++++++++++++++++++++
+ 1 file changed, 26 insertions(+)
+ create mode 100644 startup/end.S
+
+diff --git a/startup/end.S b/startup/end.S
+new file mode 100644
+index 0000000..9071a7e
+--- /dev/null
++++ b/startup/end.S
+@@ -0,0 +1,26 @@
++/* Terminator object for the WarpOS startup's four lists.
++ *
++ * startupwos.c:94-107 opens .init with __initlist, .fini with __exitlist,
++ * .ctors with __ctrslist and .dtors with __dtrslist.  This object closes
++ * each of them with zeros, and is linked last via the warpup spec's
++ * *endfile:.
++ *
++ * Reproduces the stock /gg/ppc-warpos/lib/end.o (2000-03-28, 874 bytes)
++ * section for section: .init 8 zero bytes, .fini 8, .ctors 4, .dtors 4,
++ * no relocations.  Built through --specs=warpup so the ELF header carries
++ * the relocatable flag the stock object lacks.
++ */
++
++	.section .init,"ax",@progbits
++	.long 0
++	.long 0
++
++	.section .fini,"ax",@progbits
++	.long 0
++	.long 0
++
++	.section .ctors,"a",@progbits
++	.long 0
++
++	.section .dtors,"a",@progbits
++	.long 0
+-- 
+2.43.0
+

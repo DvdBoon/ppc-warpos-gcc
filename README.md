@@ -76,6 +76,25 @@ and returns -1 for anything else. That -1 is what sends `showmanyc` on to its
 `fstat` branch for regular files — `_GLIBCXX_HAVE_POLL` is undefined here
 (`bits/c++config.h:1035`) and `_GLIBCXX_HAVE_S_ISREG` is 1 (`:1189`).
 
+## warpos-startup-end-source.patch
+
+`/gg/ppc-warpos/lib/end.o` ships as a binary dated 2000-03-28 with no source
+anywhere in the tree. This adds one, `startup/end.S`.
+
+Its whole content is four runs of zeros — `.init` 8 bytes, `.fini` 8, `.ctors`
+4, `.dtors` 4, with `.text`, `.data` and `.bss` empty and no relocations — and
+those close the four lists `startupwos.c:94-107` opens with `__initlist`,
+`__exitlist`, `__ctrslist` and `__dtrslist`. The replacement reproduces it
+section for section: same sizes, same contents, 0 relocations. The point is
+provenance — the object can now be rebuilt with the rest of the toolchain
+instead of being a binary nobody can regenerate.
+
+Built through `--specs=warpup` it also carries the relocatable flag the stock
+object lacks, ELF `Flags 0x10000` against `0x0`. That changes nothing for a
+link done with the hunk `ld`: all eight test programs come out byte-identical
+with either object, and the flag-merge error the stock one provokes occurs 0
+times in every hunk-link trace. It matters only on the `ppc-morphos-ld` path.
+
 ## warpos-startup-eh-register.patch
 
 Against the `Newlib_WarpOS` startup. Makes C++ exceptions work.
