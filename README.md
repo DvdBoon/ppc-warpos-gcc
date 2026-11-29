@@ -180,6 +180,27 @@ compile fine, so the archive is built and looks plausible while being a
 quarter short. Copy `config.h` from a libgloss build directory that worked,
 or let its `configure` generate one, before compiling anything.
 
+## Compile C++ programs with -std=gnu++17, not -std=c++17
+
+The strict form defines `__STRICT_ANSI__`, which takes newlib's
+`__POSIX_VISIBLE` to 0 and removes every declaration guarded by it. `fileno()`
+is one: `newlib/include/stdio.h:341` sits under `#if __POSIX_VISIBLE` at
+`:337`, and the macro form at `:738` is disabled by
+`#if 0 /* __POSIX_VISIBLE - FIXME: must initialize stdio first, use fn */`, so
+that declaration is the only one there is. Measured on one probe calling
+`fileno`:
+
+    (no flag)     __STRICT_ANSI__=0  __POSIX_VISIBLE=200809  compiles
+    -std=gnu++14  __STRICT_ANSI__=0  __POSIX_VISIBLE=200809  compiles
+    -std=gnu++17  __STRICT_ANSI__=0  __POSIX_VISIBLE=200809  compiles
+    -std=c++17    __STRICT_ANSI__=1  __POSIX_VISIBLE=0       error: 'fileno'
+                                                             was not declared
+                                                             in this scope
+
+`open`, `write`, `close`, `fstat` and `ioctl` do stay visible under
+`-std=c++17` here, so the breakage is partial and surfaces one function at a
+time rather than as an obvious wall.
+
 ## Stripping
 
 Debug info here is stabs, not DWARF: each libgcc member carried a `.stab` and
