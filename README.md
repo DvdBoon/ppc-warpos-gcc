@@ -5,8 +5,10 @@ WarpOS (AmigaOS 3.x / PowerPC) fixes for the `ppc-morphos` gcc 9.2.0 toolchain.
 ## warpos-gthr-fixes.patch
 
 Four defects in `libgcc/config/rs6000/gthr-morphos.c` and `.h` — which despite
-their names are the **WarpOS** gcc-threads implementation, not the MorphOS one
-(the MorphOS originals sit beside them as `.corig` / `.horig`).
+their names are the **WarpOS** gcc-threads implementation, not the MorphOS one.
+Keep the MorphOS originals beside them under some suffix before editing; a
+comparison run against a name that does not exist greps two empty files and
+reports "nothing missing", which is worse than no comparison at all.
 
 Apply from the top of a patched gcc-9.2.0 tree:
 
@@ -23,6 +25,41 @@ each diagnosis, and the hardware results. In short:
    interval. `__gthread_cond_timedwait` had the same defect.
 4. `__gthread_entry` ran the thread-specific destructor loop without checking
    that `keystore` had been created.
+
+**Completeness, checked against both the MorphOS original and gcc9's own use.**
+Of the 11 `__GTHREAD*` macros in the original, 0 are absent from the WarpOS
+header, which adds one, `__GTHREAD_TIMEDLOCK_SLICE`. Of its 38 `__gthread_*`
+names, 3 are absent — `__gthread_mutex_init_function`,
+`__gthread_recursive_mutex_init_function` and `__gthread_cond_init_function` —
+and that is a difference in form, not a gap. The MorphOS header makes the macro
+*name* a function (`:94`, `:99`, `:135`, defined at `:221`, `:274`, `:331`),
+while the WarpOS header uses a function-like macro (`:54`, `:56`, `:59`)
+forwarding to the existing `__gthread_mutex_init`,
+`__gthread_recursive_mutex_init` and `__gthread_cond_init`. Every gcc9 call site
+passes an argument, so either form satisfies it — `std_mutex.h:72`,
+`concurrence.h:132`/`:187`/`:265`, `std/mutex:83`,
+`condition_variable.cc:39`, `mt_allocator.cc:606`/`:800`,
+`ext/rope:472`/`:620` — and `libgcc/gthr.h:53-57` states the contract as a
+callable taking a `__gthread_mutex_t *`.
+
+A sweep of all of libgcc will also report `__gthread_active*`, `__gthread_key`
+and `__gthread_trigger` as missing. They come from `gthr-posix.h`,
+`gthr-single.h` and `emutls.c`, with 0 references in libstdc++'s `include/` or
+`src/`; `__gthread_active_p` is present at `gthr-morphos.h:243`.
+
+**The WarpOS `.c` is a third the size of the MorphOS one and implements more.**
+664 code lines against 1660, with comments identical at 142. The original
+carries an embedded self-test behind `#if TESTME` at line 2046 running to the
+file's end at 2230 (`dprintf`, `func`, `destructor`, `func2`, `oncefunc`,
+`int main(void)`); a debug layer calling `dprintf` 39 times against 0; and a
+forwarding layer — its header defines 30 `__gthread_*` functions and calls
+`__gthr_morphos_*` on 63 lines, with its `.c` defining exactly those 30 bodies
+and no `__gthread_*` at all. The WarpOS `.c` defines **33** functions, all
+`__gthread_*`, with no separate layer.
+
+One practical note for anyone comparing them: the two files use different
+layouts, `void name (` on one line against the return type on the previous
+line, so a single function-counting regex reads one of them as zero.
 
 ## warpos-libgloss-pathconf.patch
 
