@@ -1,0 +1,6 @@
+# Patch files must keep LF endings wherever they are checked out: git am and
+# patch can refuse or mangle a series whose lines end CRLF.
+*.patch -text
+
+# Keep the prose LF too, so diffs stay clean across platforms.
+*.md text eol=lf
