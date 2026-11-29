@@ -1,0 +1,21 @@
+--- a/sys/ioctl.h	2026-11-29 16:48:02.872703752 +0100
++++ b/sys/ioctl.h	2026-11-29 16:48:02.876022729 +0100
+@@ -16,7 +16,18 @@
+ /* @@@ other io includes are missing */
+ 
+ #ifndef _KERNEL
++/* Guarded so a C++ caller binds the C symbol.  Without this the
++   declaration takes C++ linkage and the call mangles to
++   _Z5ioctlimz, which nothing defines: libglosswos.a's ioctl.o is
++   compiled as C and exports plain `ioctl'.  libstdc++'s
++   __basic_file<char>::showmanyc() is one such caller.  */
++#ifdef __cplusplus
++extern "C" {
++#endif
+ int ioctl(int, unsigned long, ...);
++#ifdef __cplusplus
++}
++#endif
+ #endif
+ 
+ #endif  /* _SYS_IOCTL_H_ */

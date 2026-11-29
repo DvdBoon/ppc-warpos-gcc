@@ -48,6 +48,34 @@ macro to 1024. And the `NAME_MAX` macro expands to 255 while this `pathconf`
 reports 107; that disagreement is deliberate, 255 being a generic value and
 107 what `Examine()` can structurally return.
 
+## warpos-sdk-ioctl-externc.patch
+
+Against the installed WarpOS SDK rather than a source tree: this header exists
+only as `/gg/ppc-warpos/netinclude/sys/ioctl.h` (Frank Wille, 2003), with no
+copy in the newlib sources.
+
+    patch -p1 -d /gg/ppc-warpos/netinclude < warpos-sdk-ioctl-externc.patch
+
+It wraps the single declaration at line 19 in `extern "C"`, leaving the two
+`#include`s and the `_KERNEL` test alone. `libglosswos.a` does define `ioctl`
+(member `ioctl.o`, built from `newlib/warpos/libglosswos/Makefile:69`), but
+being C it exports the plain name, while any C++ caller of the unguarded
+declaration asks for `_Z5ioctlimz`.
+
+Measured on one probe source compiled both ways: a C++ caller emits
+`U _Z5ioctlimz` before the patch and `U ioctl` after; a C caller emits
+`U ioctl` either way. With it applied, libstdc++ rebuilds without
+`-D_GLIBCXX_NO_IOCTL` (`make exit 0`, 0 errors, `HA=0 LO=0`), `basic_file.o`
+carries `U ioctl`, and a `std::ifstream` program links where it previously
+failed.
+
+What `ioctl` then does: `libgloss/warpos/ioctl.c:32-39` routes a socket request
+to `IoctlSocket` (SocketBase LVO `0x72`,
+`netinclude/powerpup/ppcinline/bsdsocket.h:109`), and `:41-44` sets `EINVAL`
+and returns -1 for anything else. That -1 is what sends `showmanyc` on to its
+`fstat` branch for regular files — `_GLIBCXX_HAVE_POLL` is undefined here
+(`bits/c++config.h:1035`) and `_GLIBCXX_HAVE_S_ISREG` is 1 (`:1189`).
+
 ## warpos-startup-eh-register.patch
 
 Against the `Newlib_WarpOS` startup. Makes C++ exceptions work.
@@ -112,13 +140,20 @@ Configure regenerates `bits/gthr-default.h` from
 `libgcc/config/rs6000/gthr-morphos.h`, so the patch above is picked up here
 automatically.
 
-Add `-D_GLIBCXX_NO_IOCTL` to `CXXFLAGS` as well, which is what mingw does in
-`config/os/mingw32/os_defines.h`. It has exactly one effect, at
-`config/io/basic_file_stdio.cc:364` inside `showmanyc`. `libgloss/warpos` does
-ship an `ioctl.c`, but `ioctl` appears 0 times in that directory's
-`Makefile.in`, so it is never compiled into the archive: neither
-`libglosswos.a` nor `libcwos.a` defines it. With the flag, the rebuilt
-`libstdc++.a` has no `U ioctl` left in it.
+Nothing extra is needed in `CXXFLAGS`, but the SDK's `sys/ioctl.h` has to be
+fixed first — see `warpos-sdk-ioctl-externc.patch` above. Without it the build
+links no C++ program that touches a `filebuf`:
+`libstdc++-v3/config/io/basic_file_stdio.cc:364` has `showmanyc` call `ioctl`,
+declared at `netinclude/sys/ioctl.h:19` with no `extern "C"` guard, so in a C++
+translation unit the call mangles to `_Z5ioctlimz` while
+`libglosswos.a:ioctl.o`, compiled as C, exports plain `ioctl`. The link dies on
+``undefined reference to `Z5ioctlimz'``.
+
+`-D_GLIBCXX_NO_IOCTL` silences that by compiling the call out, and mingw does
+define it — but for a reason that does not hold here. Its `os_defines.h` says
+"On native windows targets there is no ioctl function". WarpOS has one,
+`libglosswos.a:ioctl.o`, so compiling the call out costs `in_avail()` on pipes
+and sockets, which is all that code path is for. Fix the header instead.
 
 **newlib** needs `--enable-newlib-io-long-long`. Without it `vfprintf.c`
 defines `_NO_LONGLONG`, which makes `QUADINT` equal `LONGINT`, so every
