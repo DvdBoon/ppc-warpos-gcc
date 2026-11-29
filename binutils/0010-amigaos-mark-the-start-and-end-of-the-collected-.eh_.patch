@@ -1,0 +1,60 @@
+From d5728dac027337490b46b2abfda69f13399302cf Mon Sep 17 00:00:00 2001
+From: Dennis van der Boon <dennisvdboon@gmail.com>
+Date: Sun, 29 Nov 2026 16:23:29 +0100
+Subject: [PATCH 10/10] amigaos: mark the start and end of the collected
+ .eh_frame
+
+C++ exceptions could never work in this format.  libgcc only unwinds
+through frame tables handed to __register_frame_info, and nothing
+registers one: the WarpOS spec supplies no crtbegin/crtend, and the
+crtstuff objects built for this target put __EH_FRAME_BEGIN__ in
+.rodata with no .eh_frame section of their own, so the address they
+would register is not the table.
+
+Measured before this change: a throw/catch program printed nothing and
+exited 1, because _Unwind_Find_FDE returns NULL at unwind-dw2-fde.c
+when no object is registered, phase 1 then reports _URC_END_OF_STACK,
+and __cxa_throw falls through to std::terminate.
+
+The linker is where the boundary can be marked, since nothing else
+knows where the collected table begins and ends.  Define
+__EH_FRAME_BEGIN__ at its start and write the zero length word that
+ends the scan (last_fde, unwind-dw2-fde.h).  Both inside the output
+section, so the symbol stays section-relative and gets a hunk
+relocation; an assignment outside yields an absolute the backend
+resolves in place, the trap the LinkerDB comment records.
+
+With a registration call added to the WarpOS startup, a program
+throwing through three nested frames, out of libstdc++, and
+rethrowing runs all five paths correctly on hardware, with all
+destructors firing during unwinding.
+
+Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+---
+ ld/scripttempl/amiga.sc | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/ld/scripttempl/amiga.sc b/ld/scripttempl/amiga.sc
+index 843e6199..f160dff7 100644
+--- a/ld/scripttempl/amiga.sc
++++ b/ld/scripttempl/amiga.sc
+@@ -34,7 +34,16 @@ SECTIONS
+        section.  Same hunk rule as .got2 below: it has to share the hunk
+        with .eh_frame or the reference cannot be expressed.  */
+     *(SORT_BY_NAME(.sdata.DW.ref.*))
++    /* libgcc only unwinds through frame tables that were handed to
++       __register_frame_info; the scan stops on a zero length word
++       (last_fde, unwind-dw2-fde.h:170).  The linker is where the
++       start and the terminator can be placed, since nothing else
++       knows where the collected table begins and ends.  Inside the
++       output section, for the reason the LinkerDB comment below
++       records.  */
++    ${RELOCATING+__EH_FRAME_BEGIN__ = .;}
+     *(.eh_frame)
++    ${RELOCATING+LONG(0)}
+     *(.gcc_except_table*)
+     *(SORT_BY_NAME(.list___EH_FRAME*))
+     *(SORT_BY_NAME(.list_*))
+-- 
+2.43.0
+

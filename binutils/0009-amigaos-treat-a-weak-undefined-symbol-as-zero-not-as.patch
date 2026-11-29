@@ -1,0 +1,54 @@
+From 9d3875c2215d40207a1834f88df2594e36221796 Mon Sep 17 00:00:00 2001
+From: Dennis van der Boon <dennisvdboon@gmail.com>
+Date: Sun, 29 Nov 2026 16:23:29 +0100
+Subject: [PATCH 09/10] amigaos: treat a weak undefined symbol as zero, not as
+ an error
+
+amiga_perform_reloc rejected every reference to an undefined symbol
+with bfd_reloc_undefined, weak or not.  aout_perform_reloc in the same
+file has always retargeted a weak one to the absolute section, where
+an undefined weak symbol's value is 0.
+
+Without this, any ELF input holding a weak reference fails the link.
+libstdc++ has several that no WarpOS program can resolve and none
+needs: the _ITM_* transactional-memory hooks and the _ZGTt* clones.
+
+Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+---
+ bfd/amigaoslink.c | 19 ++++++++++++++++---
+ 1 file changed, 16 insertions(+), 3 deletions(-)
+
+diff --git a/bfd/amigaoslink.c b/bfd/amigaoslink.c
+index f8c500b6..1987416b 100644
+--- a/bfd/amigaoslink.c
++++ b/bfd/amigaoslink.c
+@@ -1029,10 +1029,23 @@ amiga_perform_reloc (
+ 
+ //  printf("%s %s: %x\n", sym->name, target_section->name, r->howto->type);
+ 
+-  if (bfd_is_und_section(target_section)) /* Error */
++  if (bfd_is_und_section(target_section))
+     {
+-      DPRINT(10,("amiga_perf_reloc: target_sec==UND\n"));
+-      return bfd_reloc_undefined;
++      /* A weak undefined symbol is not an error: the reference
++         resolves to zero.  aout_perform_reloc() below has always
++         done this; amiga_perform_reloc did not, so every weak
++         reference in an ELF input was reported as a hard undefined
++         symbol and failed the link -- libstdc++'s _ITM_*
++         transactional-memory hooks and its _ZGTt* clones among
++         them, which no WarpOS program can resolve and none needs.
++         Retarget to the absolute section, where sym->value of an
++         undefined weak symbol is 0.  */
++      if ((sym->flags & BSF_WEAK) == 0)
++        {
++          DPRINT(10,("amiga_perf_reloc: target_sec==UND\n"));
++          return bfd_reloc_undefined;
++        }
++      target_section = bfd_abs_section_ptr;
+     }
+ 
+   relocation=0; flags=RELOC_SIGNED; copy=false; ret=bfd_reloc_ok;
+-- 
+2.43.0
+

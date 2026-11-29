@@ -1,0 +1,76 @@
+From ab7328b097c6d7e487da065e743ed766389fa72e Mon Sep 17 00:00:00 2001
+From: Dennis van der Boon <dennisvdboon@gmail.com>
+Date: Sun, 29 Nov 2026 16:23:29 +0100
+Subject: [PATCH 08/10] amigaos: zero .eh_frame relocations against discarded
+ comdat members
+
+A std::filesystem program fails to link: .eh_frame carries a
+relocation naming a comdat section that was discarded as a duplicate,
+amiga_perform_reloc finds it with no output section, and the
+PC-relative test rejects it as out of range.
+
+There is nothing to redirect the reference to.  The surviving copy
+lives in a different input bfd, and the discarded member's
+kept_section points at the group that discarded it rather than at the
+survivor - ELF sets it that way deliberately.  ELF drops the whole
+FDE instead, in _bfd_elf_discard_section_eh_frame, which only the ELF
+link path calls.
+
+Do what ELF does to the relocation itself: leave it zeroed.
+elf_section_ignore_discarded_relocs() returns true for .eh_frame and
+.stab*, and the loop that consumes it is commented "Zero relocs
+against removed link-once sections".  These are RELA, so the field
+already holds zero and returning ok is enough.
+
+Measured: 61 such relocations in a std::filesystem link, which now
+completes; and 1 in a throw/catch program, whose five unwinding paths
+all run correctly on hardware.
+
+Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+---
+ bfd/amigaoslink.c | 29 +++++++++++++++++++++++++++++
+ 1 file changed, 29 insertions(+)
+
+diff --git a/bfd/amigaoslink.c b/bfd/amigaoslink.c
+index 64b53d18..f8c500b6 100644
+--- a/bfd/amigaoslink.c
++++ b/bfd/amigaoslink.c
+@@ -998,6 +998,35 @@ amiga_perform_reloc (
+   if (target_section->kept_section)
+       sym->section = target_section = target_section->kept_section;
+ 
++  /* A relocation in .eh_frame or .stab* against a section that was
++     discarded as a link-once or comdat duplicate is zeroed by ELF, not
++     resolved and not reported: elf_section_ignore_discarded_relocs
++     (elflink.c) returns true for those section kinds, and the comment on
++     the loop that consumes it says "Zero relocs against removed
++     link-once sections".
++
++     There is nothing to redirect such a reference to.  The surviving
++     copy of the comdat lives in a different input bfd, and the discarded
++     member's kept_section points at the group that discarded it - ELF
++     sets it that way on purpose, commenting "Record which group discards
++     it" - not at the survivor.  ELF instead drops the whole FDE, in
++     _bfd_elf_discard_section_eh_frame, which only the ELF link path
++     calls; this backend has no equivalent.
++
++     The relocations concerned are RELA, so the field already holds zero
++     and returning ok leaves it zeroed, which is the action ELF takes on
++     the relocation itself.  Measured: a std::filesystem program whose
++     path destructor is a comdat duplicate of libstdc++'s.  */
++  if (target_section->output_section == bfd_abs_section_ptr
++      && sec->name != NULL
++      && (strcmp (sec->name, ".eh_frame") == 0
++	  || strncmp (sec->name, ".stab", 5) == 0))
++    {
++      DPRINT(10,("amiga_perf_reloc: zeroing %s reloc against discarded %s\n",
++		 sec->name, sym->name));
++      return bfd_reloc_ok;
++    }
++
+ //  printf("%s %s: %x\n", sym->name, target_section->name, r->howto->type);
+ 
+   if (bfd_is_und_section(target_section)) /* Error */
+-- 
+2.43.0
+

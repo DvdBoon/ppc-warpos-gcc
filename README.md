@@ -48,6 +48,33 @@ macro to 1024. And the `NAME_MAX` macro expands to 255 while this `pathconf`
 reports 107; that disagreement is deliberate, 255 being a generic value and
 107 what `Examine()` can structurally return.
 
+## warpos-startup-eh-register.patch
+
+Against the `Newlib_WarpOS` startup. Makes C++ exceptions work.
+
+libgcc unwinds only through frame tables that were handed to
+`__register_frame_info`, and nothing in a WarpOS link did that. The `warpup`
+spec supplies `startupwos.o` and `end.o` and no `crtbegin`/`crtend`; the
+`crtstuff` objects built for this target put `__EH_FRAME_BEGIN__` in `.rodata`
+and have no `.eh_frame` section of their own, so the address they would
+register is not the table. Before this patch a throw/catch program printed
+nothing and exited 1 — `_Unwind_Find_FDE` returns NULL the moment
+`any_objects_registered` is 0, phase 1 then reports `_URC_END_OF_STACK`, and
+`__cxa_throw` falls through to `std::terminate`, whose `abort()` on this
+target is `li r3,1; bl _exit`.
+
+It needs patch 0010 in `binutils/`, which defines `__EH_FRAME_BEGIN__` at the
+start of the collected `.eh_frame` and writes the zero length word the scan
+stops on. The registration goes before the constructor walk the startup
+already runs, and is weak-guarded so a C program that never pulls the unwinder
+in still links — measured: `unwind-dw2-fde.o` appears 0 times in a C link's
+map and 8 times in a C++ one, both symbols living in that one member.
+
+Hardware result: a program that throws an `int`, throws by type with a
+`std::string` destroyed while unwinding, throws through three nested frames
+holding destructors, catches `std::out_of_range` thrown inside libstdc++, and
+rethrows, passes all five paths with every destructor run.
+
 ## Building the libraries relocatable
 
 The AmigaOS hunk format cannot express a 16-bit relocation half, so every
@@ -85,6 +112,14 @@ Configure regenerates `bits/gthr-default.h` from
 `libgcc/config/rs6000/gthr-morphos.h`, so the patch above is picked up here
 automatically.
 
+Add `-D_GLIBCXX_NO_IOCTL` to `CXXFLAGS` as well, which is what mingw does in
+`config/os/mingw32/os_defines.h`. It has exactly one effect, at
+`config/io/basic_file_stdio.cc:364` inside `showmanyc`. `libgloss/warpos` does
+ship an `ioctl.c`, but `ioctl` appears 0 times in that directory's
+`Makefile.in`, so it is never compiled into the archive: neither
+`libglosswos.a` nor `libcwos.a` defines it. With the flag, the rebuilt
+`libstdc++.a` has no `U ioctl` left in it.
+
 **newlib** needs `--enable-newlib-io-long-long`. Without it `vfprintf.c`
 defines `_NO_LONGLONG`, which makes `QUADINT` equal `LONGINT`, so every
 `%lld` fetches 32 bits and prints the wrong value while the computation
@@ -121,7 +156,7 @@ strippable content is the `HUNK_SYMBOL` blocks, which `ld -s` removes.
 ## binutils/ — the hunk linker
 
 The gcc side alone does not produce an AmigaOS executable. `binutils/` holds a
-seven-patch series adding a `powerpc-amigaos` target to BFD and ld, so GNU ld
+ten-patch series adding a `powerpc-amigaos` target to BFD and ld, so GNU ld
 writes a hunk executable carrying its own load-time relocations directly from
 gcc's ELF32 PowerPC objects — no `elf2exe2`, no `elf2exe3`.
 
@@ -133,7 +168,7 @@ backend at all, so the series does not apply there as it stands.
 
     git am binutils/*.patch
 
-Applying all seven with `git apply` at once fails, since later patches touch
+Applying all ten with `git apply` at once fails, since later patches touch
 lines earlier ones changed; they have to go on in sequence.
 
 ### Building it
@@ -173,9 +208,13 @@ backend; enable the backend's debug output; make an inexpressible relocation
 fail the link instead of silently writing a bad file; apply PPC branch
 relocations as `H_PC26`; stop the backend claiming `SEC_MERGE` support, which
 had been dropping every string literal from the output; align the
-`.init`/`.fini`/`.ctors`/`.dtors` lists; and keep `.sdata.DW.ref.*` in the
-code hunk with `.eh_frame`.
+`.init`/`.fini`/`.ctors`/`.dtors` lists; keep `.sdata.DW.ref.*` in the code
+hunk with `.eh_frame`; zero `.eh_frame` relocations naming a comdat member
+the ELF reader discarded as a duplicate, which is what ELF itself does with
+them; treat a weak undefined symbol as zero rather than failing the link, as
+the a.out applier in the same file always has; and mark the start and end of
+the collected `.eh_frame` so the table can be registered at run time.
 
-The last three share one cause worth knowing when reading this code: LoadSeg
-places each hunk independently, so a PC-relative reference only survives if
-both ends sit in the same hunk.
+One cause is worth knowing when reading this code: LoadSeg places each hunk
+independently, so a PC-relative reference only survives if both ends sit in
+the same hunk.
