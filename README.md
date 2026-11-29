@@ -122,15 +122,39 @@ rethrows, passes all five paths with every destructor run.
 
 The AmigaOS hunk format cannot express a 16-bit relocation half, so every
 library has to be built with `-mrelocatable`; `ADDR16_HA` / `ADDR16_LO` must
-come out at zero. Three flags carried the weight — each of these was the
-difference between a build that works and one that doesn't.
+come out at zero. For reference, the stock libraries are nowhere near it:
+`libstdc++.a` 5939/6319, `libcwos.a` 1299/1418, `libglosswos.a` 352/671,
+`libgccwos.a` 178/264.
+
+**Put `-mrelocatable` in the spec, not in `CFLAGS`/`CXXFLAGS`.** The `warpup`
+spec ships an empty `*self_spec:` section (line 133 in both the 9.2.0 and
+9.3.0 copies); fill it with
+
+    %{!mrelocatable:%{!mno-relocatable:-mrelocatable}}
+
+and every compile through `--specs=warpup` is relocatable by default.
+`*self_spec:` is applied to the driver's own command line (`gcc/gcc.c:1609`
+registers the slot, `:5077` and `:5084` apply it), so unlike a flag in
+`CFLAGS` it cannot be discarded by a configure script, and the `%{mrelocatable}`
+already in the `*asm:` spec at line 2 fires too — checked with `-###`, the `as`
+line carries `-mrelocatable` with the spec filled and not without.
+
+Measured on real sources with no flag on the command line: `needgcc.c`,
+`tmoc.c`, `throwtest.cpp`, `fsthrow.cpp`, `fbtest2.cpp` and `startupwos.c` all
+compile **byte-identically** to the same sources built with an explicit
+`-mrelocatable`, at `HA=0 LO=0` with a `.got2` section, and
+`-mno-relocatable` still opts out (back to `HA=2 LO=2`, no `.got2`).
+
+The recipes below therefore no longer pass the flag. Three other options did
+carry the weight — each was the difference between a build that works and one
+that doesn't.
 
 **libgcc** needs the generated headers (`tconfig.h`, `tm.h`, `auto-host.h`,
 `gcov-iov.h`, `libgcc.mvars`) from a configured gcc build directory:
 
     libgcc/configure --host=ppc-morphos --disable-shared \
       CC=ppc-morphos-gcc \
-      CFLAGS='--specs=warpup -O2 -mrelocatable' \
+      CFLAGS='--specs=warpup -O2' \
       LDFLAGS='--specs=warpup' CPPFLAGS='--specs=warpup'
     make gcc_objdir=/path/to/gcc-build/gcc
 
@@ -148,7 +172,7 @@ GCC_NO_EXECUTABLES`:
       --enable-version-specific-runtime-libs --disable-libstdcxx-pch \
       --with-target-subdir=ppc-morphos \
       CC='ppc-morphos-gcc --specs=warpup' CXX='ppc-morphos-g++ --specs=warpup' \
-      CFLAGS='-O2 -mrelocatable' CXXFLAGS='-O2 -mrelocatable' \
+      CFLAGS='-O2' CXXFLAGS='-O2' \
       CPPFLAGS='--specs=warpup' LDFLAGS='--specs=warpup'
 
 Configure regenerates `bits/gthr-default.h` from
@@ -170,6 +194,31 @@ define it — but for a reason that does not hold here. Its `os_defines.h` says
 `libglosswos.a:ioctl.o`, so compiling the call out costs `in_avail()` on pipes
 and sockets, which is all that code path is for. Fix the header instead.
 
+**Open: this libstdc++ generates a thinner `c++config.h` than the SDK ships.**
+The stock installed header carries 171 `_GLIBCXX_*` defines; a build from these
+recipes produces 135, missing 43 — `_GLIBCXX_HAS_GTHREADS`, every long-double
+math macro (`ACOSL` … `TANL`), `ISNAN`, `ISINF`, `FINITE`, `FINITEF`,
+`SINCOS*`, `STRTOLD`, `USE_C99`, `RES_LIMITS`, `DLFCN_H`, `SYS_IPC_H`,
+`SYS_SEM_H` — and adding 7 the stock one lacks. The stock answers look like the
+right ones: 33 of those 34 functions are defined in `libcwos.a`,
+`libglosswos.a`, `libm.a` or `libgccwos.a` (only `sincosl` is absent), and a
+program calling `acosl`, `sinl`, `sqrtl`, `strtold`, `isnan`, `isinf` and
+`finite` compiles leaving exactly those as undefined references for the
+archives to satisfy.
+
+Two things are established about why. `configure.ac:36-56` runs
+`GCC_NO_EXECUTABLES` for any non-darwin cross build, which sets
+`gcc_no_link=yes` (`configure:4140-4144`), so `GCC_TRY_COMPILE_OR_LINK`
+(`config/no-executables.m4:64-69`) takes its **compile** branch — which is why
+a probe can answer yes for a function no archive defines, as happens for
+`symlink`, `fchmod` and `fchmodat`. And `configure.ac:248` states the design:
+`# Only do link tests if native. Else, hardcode.`, with
+`GLIBCXX_CHECK_MATH_SUPPORT` inside the `if $GLIBCXX_IS_NATIVE` branch. What is
+**not** established is why the morphos case does not supply those answers;
+`crossconfig.m4:213` does list `GLIBCXX_CHECK_MATH_SUPPORT`, yet its libm check
+appears 0 times in the build log. Moving `-mrelocatable` into the spec does not
+change any of it — tested, the generated header is identical either way.
+
 **newlib** needs `--enable-newlib-io-long-long`. Without it `vfprintf.c`
 defines `_NO_LONGLONG`, which makes `QUADINT` equal `LONGINT`, so every
 `%lld` fetches 32 bits and prints the wrong value while the computation
@@ -180,7 +229,7 @@ itself is correct:
       --enable-newlib-io-long-long \
       --disable-shared --disable-multilib --enable-newlib-long-time_t \
       CC=ppc-morphos-gcc \
-      CFLAGS='--specs=warpup -O2 -mrelocatable -DMALLOC_PROVIDED' \
+      CFLAGS='--specs=warpup -O2 -DMALLOC_PROVIDED' \
       LDFLAGS='--specs=warpup' CPPFLAGS='--specs=warpup'
 
 **libgloss** sources `#include "config.h"`, which is not in the newlib source
