@@ -100,7 +100,15 @@ itself is correct:
 
 **libgloss** sources `#include "config.h"`, which is not in the newlib source
 tree — it is generated into the build directory, so a fresh build directory
-fails until it is copied in.
+fails until it is copied in. The symptom is a run of
+
+    libgloss/warpos/<file>.c:7:10: fatal error: config.h:
+                                   No such file or directory
+
+on every source that includes it — 28 of 103 files here — while the rest
+compile fine, so the archive is built and looks plausible while being a
+quarter short. Copy `config.h` from a libgloss build directory that worked,
+or let its `configure` generate one, before compiling anything.
 
 ## Stripping
 
