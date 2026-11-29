@@ -94,9 +94,24 @@ target is `li r3,1; bl _exit`.
 It needs patch 0010 in `binutils/`, which defines `__EH_FRAME_BEGIN__` at the
 start of the collected `.eh_frame` and writes the zero length word the scan
 stops on. The registration goes before the constructor walk the startup
-already runs, and is weak-guarded so a C program that never pulls the unwinder
-in still links — measured: `unwind-dw2-fde.o` appears 0 times in a C link's
-map and 8 times in a C++ one, both symbols living in that one member.
+already runs.
+
+**Both** symbols it reaches for are weak — `__register_frame_info` and
+`__EH_FRAME_BEGIN__` — and the call tests both pointers, so this object links
+anywhere. In a C program the registry is never pulled in: measured,
+`unwind-dw2-fde.o` appears 0 times in a C link's map and 8 times in a C++ one,
+with `__register_frame_info` and `_Unwind_Find_FDE` both in that one member.
+Under a linker whose script does not define `__EH_FRAME_BEGIN__` — the
+installed `ppc-morphos-ld`, whose built-in script contains `EH_FRAME_BEGIN` 0
+times — it resolves to 0 and the call is skipped instead of failing the link
+with `undefined reference`. Under the hunk `ld` the map shows it at the start
+of the collected `.eh_frame`, and the throw test passes all five stages.
+
+That does not make the startup usable with the installed `ppc-morphos-ld`,
+which fails for an unrelated and pre-existing reason once the libraries are
+built relocatable: `readelf -h` gives `0x10000, relocatable` for
+`libcwos.a(lib_a-exit.o)` and the rebuilt startup, `0x0` for `end.o` and the
+stock 2020 startup, and that linker rejects the mixture both ways round.
 
 Hardware result: a program that throws an `int`, throws by type with a
 `std::string` destroyed while unwinding, throws through three nested frames

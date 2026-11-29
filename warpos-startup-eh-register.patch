@@ -1,7 +1,8 @@
 From ed29f815a8c433f951e44ab191a94e2ee440edee Mon Sep 17 00:00:00 2001
 From: Dennis Boon <dennisvdboon@gmail.com>
 Date: Sun, 29 Nov 2026 16:25:11 +0100
-Subject: [PATCH] startup: register the .eh_frame table so C++ exceptions work
+Subject: [PATCH 1/2] startup: register the .eh_frame table so C++ exceptions
+ work
 
 libgcc only unwinds through frame tables handed to
 __register_frame_info.  Nothing in a WarpOS link did that: the warpup
@@ -142,6 +143,73 @@ index 1a9ea08..631d8bd 100644
  	ULONG* funcpointer = (ULONG*)&__ctrslist;	
  	while (funcpointer[0])
  	{
+-- 
+2.43.0
+
+
+From 2ee32395dc32ab104395bf3b1f8f914979be3c82 Mon Sep 17 00:00:00 2001
+From: Dennis Boon <dennisvdboon@gmail.com>
+Date: Sun, 29 Nov 2026 17:32:34 +0100
+Subject: [PATCH 2/2] startup: make __EH_FRAME_BEGIN__ weak too, and test both
+ pointers
+
+The registration added in the previous commit held __EH_FRAME_BEGIN__
+as a hard undefined reference, so the object could only be linked by a
+linker whose script defines it.  Under the installed ppc-morphos-ld,
+whose built-in script contains EH_FRAME_BEGIN 0 times, the link failed
+with "undefined reference to `__EH_FRAME_BEGIN__'" from .got2+0x3c.
+
+Declare it weak as well and test both pointers.  Where the script does
+not define it the symbol resolves to 0 and the call is skipped, the
+same way __register_frame_info already is in a C-only link; where it
+does, nothing changes.  Verified: that undefined reference is gone
+from the installed-ld trace, and under the hunk ld the map still puts
+__EH_FRAME_BEGIN__ at the start of the collected .eh_frame with the
+throw test passing all five unwinding stages on hardware (RC 127).
+
+This does not make the startup usable with the installed
+ppc-morphos-ld, which rejects the relocatable/normal mixture for its
+own pre-existing reason: readelf -h gives 0x10000, relocatable for the
+rebuilt libraries and startup, 0x0 for end.o and the stock 2020
+startup, and it refuses both combinations.
+
+Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+---
+ startup/startupwos.c | 14 +++++++++-----
+ 1 file changed, 9 insertions(+), 5 deletions(-)
+
+diff --git a/startup/startupwos.c b/startup/startupwos.c
+index 631d8bd..24d2886 100644
+--- a/startup/startupwos.c
++++ b/startup/startupwos.c
+@@ -78,10 +78,14 @@ extern LONG main(LONG, char**);
+ /* The frame table for C++ exceptions.  The linker script marks its start
+    and writes the zero length word that ends the scan.  Nothing else in a
+    WarpOS link registers it: the warpup spec supplies only startupwos.o and
+-   end.o, no crtbegin/crtend.  Weak, so a C program that never drags the
+-   unwinder in still links; __register_frame_info sits in the same libgcc
+-   member as _Unwind_Find_FDE, so it is there whenever unwinding is.  */
+-extern const char __EH_FRAME_BEGIN__[];
++   end.o, no crtbegin/crtend.  BOTH symbols are weak, so this object links
++   anywhere: with a linker script that does not define __EH_FRAME_BEGIN__
++   (the installed ppc-morphos-ld) it resolves to 0 and the call is skipped,
++   and in a C program that never drags the unwinder in
++   __register_frame_info is 0 for the same reason.  Those two sit in the
++   same libgcc member as _Unwind_Find_FDE, so the registry is present
++   whenever unwinding is.  */
++extern const char __EH_FRAME_BEGIN__[] __attribute__((weak));
+ extern void __register_frame_info (const void*, void*) __attribute__((weak));
+ static ULONG __eh_frame_object[6];	/* sizeof (struct object) == 24 */
+ 
+@@ -251,7 +255,7 @@ void  __start (char* commandline, struct PPCBase* myPowerPCBase, ULONG wbenchmsg
+  
+ 	callfuncs((APTR)&__initlist, -1);
+ 	
+-	if (__register_frame_info)
++	if (__register_frame_info && __EH_FRAME_BEGIN__)
+ 		__register_frame_info (__EH_FRAME_BEGIN__, __eh_frame_object);
+ 
+ 	ULONG* funcpointer = (ULONG*)&__ctrslist;	
 -- 
 2.43.0
 
