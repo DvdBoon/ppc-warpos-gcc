@@ -29,6 +29,13 @@ Apply from the top of a patched gcc-9.2.0 tree:   patch -p1 < this-file
    dependency on other libgcc members.  The pre-existing
    __gthread_cond_timedwait() had the same defect and is fixed with it.
 
+   The timed-lock loop asks that helper afresh on every pass rather than
+   decrementing a budget by the slice it intended to sleep.  WaitTime() can
+   sleep longer than asked, and subtracting the intended amount accumulated
+   that error over the thousands of passes a multi-second wait takes: a 3 s
+   deadline was measured returning after about 4 s.  Re-reading the deadline
+   bounds the overshoot at one slice however long WaitTime() really sleeps.
+
 4. __gthread_entry() ran the thread-specific destructor loop unconditionally,
    but "keystore" is created only by __gthread_key_create().  A program that
    creates a thread and never makes a thread-specific key therefore
@@ -44,18 +51,21 @@ Apply from the top of a patched gcc-9.2.0 tree:   patch -p1 < this-file
 Verified on WarpOS hardware (PowerPC, single CPU):
   - std::mutex::try_lock, std::timed_mutex::try_lock_for and
     std::recursive_timed_mutex::try_lock_for all succeed (test returns 7)
-  - __gthread_mutex_timedlock with a deadline 3 s out, against a mutex held
-    by a second task, returns ETIMEDOUT (116) after blocking
-  - a thread that uses no thread-specific keys now exits cleanly
+  - a thread is created, takes a mutex, and the main task asking for that
+    mutex with a deadline 3 s out gets ETIMEDOUT (116) with
+    elapsed=3000000 us, overshoot=0 us
+  - that thread then exits cleanly where it previously faulted
 
-Known imprecision, left alone: the timed-lock loop subtracts the intended
-1000 us slice from its budget rather than the time actually spent, so it can
-drift past the deadline if WaitTime() rounds up to a tick.  Recomputing the
-remainder with __gthread_wait_usec() each pass would bound that at one slice.
+The overshoot figure has a floor: gettimeofday here reads DateStamp(), whose
+ds_Tick counts in TICKS_PER_SECOND units, defined as 50 in dos/dos.h, so the
+clock steps 20000 us at a time - measured directly by the test, which probes
+it before timing anything.  The real overshoot therefore lies somewhere in
+0..20 ms; it is simply below what this clock can show.  What WaitTime() does
+with a request finer than that step is not measured.
 
 diff -urN a/libgcc/config/rs6000/gthr-morphos.c b/libgcc/config/rs6000/gthr-morphos.c
---- a/libgcc/config/rs6000/gthr-morphos.c	2026-11-29 12:37:37.726669410 +0100
-+++ b/libgcc/config/rs6000/gthr-morphos.c	2026-11-29 12:37:37.737634660 +0100
+--- a/libgcc/config/rs6000/gthr-morphos.c	2026-11-29 13:14:00.822432009 +0100
++++ b/libgcc/config/rs6000/gthr-morphos.c	2026-11-29 13:14:00.833573155 +0100
 @@ -414,6 +414,7 @@
            ReleaseSemaphorePPC (&mx->u.i.sem);
            return EBUSY;
@@ -64,7 +74,7 @@ diff -urN a/libgcc/config/rs6000/gthr-morphos.c b/libgcc/config/rs6000/gthr-morp
        return 0;
      }
    return EBUSY;
-@@ -469,6 +470,97 @@
+@@ -469,6 +470,102 @@
  
  /******************************************************************************/
  
@@ -117,16 +127,13 @@ diff -urN a/libgcc/config/rs6000/gthr-morphos.c b/libgcc/config/rs6000/gthr-morp
 +                           const __gthread_time_t *abs_timeout)
 +{
 +  __internal_gthread_mutex_t *mx = (__internal_gthread_mutex_t *)__mutex;
-+  ULONG budget;
 +
 +  if (__mutex == NULL || abs_timeout == NULL)
 +    return EINVAL;
 +
-+  budget = __gthread_wait_usec (abs_timeout);
-+
 +  for (;;)
 +    {
-+      ULONG slice;
++      ULONG remaining, slice;
 +
 +      if (AttemptSemaphorePPC (&mx->u.i.sem))
 +        {
@@ -140,13 +147,21 @@ diff -urN a/libgcc/config/rs6000/gthr-morphos.c b/libgcc/config/rs6000/gthr-morp
 +          return 0;
 +        }
 +
-+      if (budget == 0)
++      /* Ask the clock again every pass instead of decrementing a budget.
++       * WaitTime() can sleep longer than asked - it rounds up to a tick -
++       * and subtracting the *intended* slice would accumulate that error
++       * over the thousands of passes a multi-second wait takes.  Measured
++       * before this change: a 3 s deadline came back after 4 s.  Reading
++       * the deadline afresh bounds the overshoot at one slice however long
++       * WaitTime() really sleeps.
++       */
++      remaining = __gthread_wait_usec (abs_timeout);
++      if (remaining == 0)
 +        return ETIMEDOUT;
 +
-+      slice = budget < __GTHREAD_TIMEDLOCK_SLICE
-+                ? budget : __GTHREAD_TIMEDLOCK_SLICE;
++      slice = remaining < __GTHREAD_TIMEDLOCK_SLICE
++                ? remaining : __GTHREAD_TIMEDLOCK_SLICE;
 +      WaitTime (0L, slice);
-+      budget -= slice;
 +    }
 +}
 +
@@ -162,7 +177,7 @@ diff -urN a/libgcc/config/rs6000/gthr-morphos.c b/libgcc/config/rs6000/gthr-morp
  static threadstore_t *threadstore;
  static __gthread_once_t threadstore_once = __GTHREAD_ONCE_INIT;
  
-@@ -530,23 +622,36 @@
+@@ -530,23 +627,36 @@
  
    thr->result = thr->entry(thr->args);
  
@@ -211,7 +226,7 @@ diff -urN a/libgcc/config/rs6000/gthr-morphos.c b/libgcc/config/rs6000/gthr-morp
  
    thr->finished = 1;
    return 0;
-@@ -816,6 +921,22 @@
+@@ -816,6 +926,22 @@
  }
  
  int
@@ -234,7 +249,7 @@ diff -urN a/libgcc/config/rs6000/gthr-morphos.c b/libgcc/config/rs6000/gthr-morp
  __gthread_cond_timedwait (__gthread_cond_t *__cond,
                            __gthread_mutex_t *mutex,
                            const __gthread_time_t *abs_timeout)
-@@ -834,7 +955,7 @@
+@@ -834,7 +960,7 @@
     * some docs we should not wait on other signals when using SIGF_SINGLE,
     * but we do it nonetheless.  */
  
@@ -244,8 +259,8 @@ diff -urN a/libgcc/config/rs6000/gthr-morphos.c b/libgcc/config/rs6000/gthr-morp
  
    __gthread_mutex_lock (mutex);
 diff -urN a/libgcc/config/rs6000/gthr-morphos.h b/libgcc/config/rs6000/gthr-morphos.h
---- a/libgcc/config/rs6000/gthr-morphos.h	2026-11-29 12:37:37.733154424 +0100
-+++ b/libgcc/config/rs6000/gthr-morphos.h	2026-11-29 12:37:37.740295241 +0100
+--- a/libgcc/config/rs6000/gthr-morphos.h	2026-11-29 13:14:00.829016992 +0100
++++ b/libgcc/config/rs6000/gthr-morphos.h	2026-11-29 13:14:00.836198010 +0100
 @@ -43,9 +43,11 @@
  
  typedef int __gthread_t;
