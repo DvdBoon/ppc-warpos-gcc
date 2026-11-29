@@ -104,6 +104,38 @@ backend at all, so the series does not apply there as it stands.
 Applying all seven with `git apply` at once fails, since later patches touch
 lines earlier ones changed; they have to go on in sequence.
 
+### Building it
+
+    <srcdir>/configure --target=powerpc-amigaos \
+      --disable-werror --disable-nls --enable-plugins
+    make all-ld          # expected to fail in gas, see below
+    make -C bfd
+    make -C ld           # produces ld/ld-new
+
+`make all-ld` stops in gas with three compile errors, against this tree's
+`fix_new_exp` signature:
+
+    gas/write.c:186: incompatible types when assigning to type
+                     'struct _ppc_fix_extra' from type 'int'
+    gas/config/tc-ppc.c:4093: too few arguments to function 'fix_new_exp'
+    gas/config/tc-ppc.c:4105: too few arguments to function 'fix_new_exp'
+
+That failure is expected and not caused by these patches. The
+`ppc-*-amigaos*) fmt=elf` line patch 0001 adds to `gas/configure.tgt` exists
+so the tree configures; it does not give a working PowerPC assembler. It fails
+after the subdirectories are configured, so `bfd` and `ld` can simply be built
+directly afterwards and both complete cleanly. The objects to be linked come
+from `ppc-morphos-gcc`, so nothing here assembles anything.
+
+The resulting `ld-new` reports:
+
+    supported targets: amiga a.out-amiga elf32-powerpc elf32-little elf32-big ...
+    supported emulations: amiga
+
+Verified end to end: a fresh clone of this repository, `git am` of the series
+onto stock `a50544a9`, then the sequence above, produces an `ld-new` that links
+a WarpOS hello-world byte-identical to the executable tested on real hardware.
+
 What they do, in order: add the target and route ELF inputs through the amiga
 backend; enable the backend's debug output; make an inexpressible relocation
 fail the link instead of silently writing a bad file; apply PPC branch
