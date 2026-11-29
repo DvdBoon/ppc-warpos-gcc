@@ -233,10 +233,39 @@ a probe can answer yes for a function no archive defines, as happens for
 `symlink`, `fchmod` and `fchmodat`. And `configure.ac:248` states the design:
 `# Only do link tests if native. Else, hardcode.`, with
 `GLIBCXX_CHECK_MATH_SUPPORT` inside the `if $GLIBCXX_IS_NATIVE` branch. What is
-**not** established is why the morphos case does not supply those answers;
-`crossconfig.m4:213` does list `GLIBCXX_CHECK_MATH_SUPPORT`, yet its libm check
-appears 0 times in the build log. Moving `-mrelocatable` into the spec does not
-change any of it — tested, the generated header is identical either way.
+**not** established is why the morphos case does not supply those answers.
+`crossconfig.m4:213` does list `GLIBCXX_CHECK_MATH_SUPPORT`, and the generated
+`*-morphos*)` case at `configure:66444` does contain its expansion — 186
+distinct `checking for` strings across 17284 lines — yet exactly **1** of those
+186 appears in the build log, and `checking for sin in -lm` appears 0 times
+there against 24 occurrences in `configure`. Four explanations have been tried
+and disproved: the flag placement and `linkage.m4:359` discarding `CXXFLAGS`
+(both give a byte-identical header), the `with_gnu_ld` guard before
+`checking for ld version` (`config.log` records `with_gnu_ld='yes'`), and the
+old-autoconf style of that block (`echo $ECHO_N` at line 66468 against
+`$as_echo_n` at 16034 — but `ECHO_N`/`ECHO_C` are assigned at
+`configure:508-518`).
+
+**It appears to cost nothing at run time.** The installed header defines
+`_GLIBCXX_USE_C99`, `HAS_GTHREADS`, `HAVE_SINL`, `HAVE_ISNAN` and
+`HAVE_STRTOLD` while the library was built without them, so a program
+exercising what each gates is the test. It compiles with 0 errors and links
+with 0 undefined references, and on hardware prints
+
+    to_string=12345 stoi=678 stod=3.5 stoll=9876543210
+    mutex ok
+    long double r=1.436532
+    isinf/isnan ok
+    strtold=2.2500
+    all blocks passed = 31
+
+`1.436532` is the exact value of `sin(0.5)+sqrt(0.5)+0.5²`. So the C99 string
+conversions, `std::mutex` through the standard interface, the long-double
+`<cmath>` overloads, classification and `strtold` all work. Not covered, and so
+not claimed: `std::thread` creation, `std::future`, `std::call_once`, and
+long-double precision beyond what double represents — the expression above is
+computed accurately in double, so it shows the calls work rather than that they
+carry full mantissas.
 
 **newlib** needs `--enable-newlib-io-long-long`. Without it `vfprintf.c`
 defines `_NO_LONGLONG`, which makes `QUADINT` equal `LONGINT`, so every
