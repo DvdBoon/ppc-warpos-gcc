@@ -61,30 +61,6 @@ One practical note for anyone comparing them: the two files use different
 layouts, `void name (` on one line against the return type on the previous
 line, so a single function-counting regex reads one of them as zero.
 
-## warpos-libgloss-pathconf.patch
-
-Against newlib 3.2.0. Adds `libgloss/warpos/pathconf.c` and lists it in that
-directory's `Makefile.in`:
-
-    patch -p1 < warpos-libgloss-pathconf.patch
-
-newlib ships `pathconf()` only under `libc/sys/linux` and `libc/sys/sysvi386`,
-so this target had none and libstdc++'s `std::filesystem` left it undefined at
-link time — the reference comes from libstdc++'s own `fs_ops.o`, not from user
-code. Two limits are answered, each from something citable: `_PC_PATH_MAX`
-returns `PATH_MAX`, and `_PC_NAME_MAX` returns 107 after
-`char fib_FileName[108]` in `dos/dos.h`. Everything else in the range
-`sys/unistd.h` defines returns -1 with `errno` untouched, which is how POSIX
-says to report an indeterminate limit; an unrecognised name or a NULL path
-gives -1 with `EINVAL`.
-
-Two numbers worth knowing, both measured rather than assumed. `PATH_MAX` here
-is **1024**, not the 4096 in `limits.h` — that header reaches
-`sys/syslimits.h` first, which defines 1024, and a warpup compile expands the
-macro to 1024. And the `NAME_MAX` macro expands to 255 while this `pathconf`
-reports 107; that disagreement is deliberate, 255 being a generic value and
-107 what `Examine()` can structurally return.
-
 ## warpos-sdk-ioctl-externc.patch
 
 Against the installed WarpOS SDK rather than a source tree: this header exists
