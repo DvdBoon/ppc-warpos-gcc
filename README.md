@@ -89,67 +89,6 @@ and returns -1 for anything else. That -1 is what sends `showmanyc` on to its
 `fstat` branch for regular files — `_GLIBCXX_HAVE_POLL` is undefined here
 (`bits/c++config.h:1035`) and `_GLIBCXX_HAVE_S_ISREG` is 1 (`:1189`).
 
-## warpos-startup-end-source.patch
-
-`/gg/ppc-warpos/lib/end.o` ships as a binary dated 2000-03-28 with no source
-anywhere in the tree. This adds one, `startup/end.S`.
-
-Its whole content is four runs of zeros — `.init` 8 bytes, `.fini` 8, `.ctors`
-4, `.dtors` 4, with `.text`, `.data` and `.bss` empty and no relocations — and
-those close the four lists `startupwos.c:94-107` opens with `__initlist`,
-`__exitlist`, `__ctrslist` and `__dtrslist`. The replacement reproduces it
-section for section: same sizes, same contents, 0 relocations. The point is
-provenance — the object can now be rebuilt with the rest of the toolchain
-instead of being a binary nobody can regenerate.
-
-Built through `--specs=warpup` it also carries the relocatable flag the stock
-object lacks, ELF `Flags 0x10000` against `0x0`. That changes nothing for a
-link done with the hunk `ld`: all eight test programs come out byte-identical
-with either object, and the flag-merge error the stock one provokes occurs 0
-times in every hunk-link trace. It matters only on the `ppc-morphos-ld` path.
-
-## warpos-startup-eh-register.patch
-
-Against the `Newlib_WarpOS` startup. Makes C++ exceptions work.
-
-libgcc unwinds only through frame tables that were handed to
-`__register_frame_info`, and nothing in a WarpOS link did that. The `warpup`
-spec supplies `startupwos.o` and `end.o` and no `crtbegin`/`crtend`; the
-`crtstuff` objects built for this target put `__EH_FRAME_BEGIN__` in `.rodata`
-and have no `.eh_frame` section of their own, so the address they would
-register is not the table. Before this patch a throw/catch program printed
-nothing and exited 1 — `_Unwind_Find_FDE` returns NULL the moment
-`any_objects_registered` is 0, phase 1 then reports `_URC_END_OF_STACK`, and
-`__cxa_throw` falls through to `std::terminate`, whose `abort()` on this
-target is `li r3,1; bl _exit`.
-
-It needs patch 0010 in `binutils/`, which defines `__EH_FRAME_BEGIN__` at the
-start of the collected `.eh_frame` and writes the zero length word the scan
-stops on. The registration goes before the constructor walk the startup
-already runs.
-
-**Both** symbols it reaches for are weak — `__register_frame_info` and
-`__EH_FRAME_BEGIN__` — and the call tests both pointers, so this object links
-anywhere. In a C program the registry is never pulled in: measured,
-`unwind-dw2-fde.o` appears 0 times in a C link's map and 8 times in a C++ one,
-with `__register_frame_info` and `_Unwind_Find_FDE` both in that one member.
-Under a linker whose script does not define `__EH_FRAME_BEGIN__` — the
-installed `ppc-morphos-ld`, whose built-in script contains `EH_FRAME_BEGIN` 0
-times — it resolves to 0 and the call is skipped instead of failing the link
-with `undefined reference`. Under the hunk `ld` the map shows it at the start
-of the collected `.eh_frame`, and the throw test passes all five stages.
-
-That does not make the startup usable with the installed `ppc-morphos-ld`,
-which fails for an unrelated and pre-existing reason once the libraries are
-built relocatable: `readelf -h` gives `0x10000, relocatable` for
-`libcwos.a(lib_a-exit.o)` and the rebuilt startup, `0x0` for `end.o` and the
-stock 2020 startup, and that linker rejects the mixture both ways round.
-
-Hardware result: a program that throws an `int`, throws by type with a
-`std::string` destroyed while unwinding, throws through three nested frames
-holding destructors, catches `std::out_of_range` thrown inside libstdc++, and
-rethrows, passes all five paths with every destructor run.
-
 ## Building the libraries relocatable
 
 The AmigaOS hunk format cannot express a 16-bit relocation half, so every
