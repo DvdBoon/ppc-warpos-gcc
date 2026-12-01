@@ -61,34 +61,6 @@ One practical note for anyone comparing them: the two files use different
 layouts, `void name (` on one line against the return type on the previous
 line, so a single function-counting regex reads one of them as zero.
 
-## warpos-sdk-ioctl-externc.patch
-
-Against the installed WarpOS SDK rather than a source tree: this header exists
-only as `/gg/ppc-warpos/netinclude/sys/ioctl.h` (Frank Wille, 2003), with no
-copy in the newlib sources.
-
-    patch -p1 -d /gg/ppc-warpos/netinclude < warpos-sdk-ioctl-externc.patch
-
-It wraps the single declaration at line 19 in `extern "C"`, leaving the two
-`#include`s and the `_KERNEL` test alone. `libglosswos.a` does define `ioctl`
-(member `ioctl.o`, built from `newlib/warpos/libglosswos/Makefile:69`), but
-being C it exports the plain name, while any C++ caller of the unguarded
-declaration asks for `_Z5ioctlimz`.
-
-Measured on one probe source compiled both ways: a C++ caller emits
-`U _Z5ioctlimz` before the patch and `U ioctl` after; a C caller emits
-`U ioctl` either way. With it applied, libstdc++ rebuilds without
-`-D_GLIBCXX_NO_IOCTL` (`make exit 0`, 0 errors, `HA=0 LO=0`), `basic_file.o`
-carries `U ioctl`, and a `std::ifstream` program links where it previously
-failed.
-
-What `ioctl` then does: `libgloss/warpos/ioctl.c:32-39` routes a socket request
-to `IoctlSocket` (SocketBase LVO `0x72`,
-`netinclude/powerpup/ppcinline/bsdsocket.h:109`), and `:41-44` sets `EINVAL`
-and returns -1 for anything else. That -1 is what sends `showmanyc` on to its
-`fstat` branch for regular files — `_GLIBCXX_HAVE_POLL` is undefined here
-(`bits/c++config.h:1035`) and `_GLIBCXX_HAVE_S_ISREG` is 1 (`:1189`).
-
 ## Building the libraries relocatable
 
 The AmigaOS hunk format cannot express a 16-bit relocation half, so every
@@ -151,7 +123,8 @@ Configure regenerates `bits/gthr-default.h` from
 automatically.
 
 Nothing extra is needed in `CXXFLAGS`, but the SDK's `sys/ioctl.h` has to be
-fixed first — see `warpos-sdk-ioctl-externc.patch` above. Without it the build
+fixed first — see `netinclude/sys/ioctl.h` in DvdBoon/Newlib_WarpOS, commit `5839081`,
+which carries that fix. Without it the build
 links no C++ program that touches a `filebuf`:
 `libstdc++-v3/config/io/basic_file_stdio.cc:364` has `showmanyc` call `ioctl`,
 declared at `netinclude/sys/ioctl.h:19` with no `extern "C"` guard, so in a C++
