@@ -1,7 +1,7 @@
-From 3fc269e0c6149d133cb260086750dd1b7b2e739d Mon Sep 17 00:00:00 2001
+From 3e2fc476f77191d228e2f2992afd873bb81df930 Mon Sep 17 00:00:00 2001
 From: Dennis van der Boon <dennisvdboon@gmail.com>
 Date: Sat, 28 Nov 2026 23:16:32 +0100
-Subject: [PATCH 3/7] amigaos: fail the link when a relocation cannot be
+Subject: [PATCH 2/9] amigaos: fail the link when a relocation cannot be
  expressed in hunk
 
 A relocation the hunk format has no equivalent for was reported and then
@@ -34,7 +34,7 @@ Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
  1 file changed, 17 insertions(+)
 
 diff --git a/bfd/amigaoslink.c b/bfd/amigaoslink.c
-index 6d8a54ec..86976026 100644
+index a44c3401..2b82b0c2 100644
 --- a/bfd/amigaoslink.c
 +++ b/bfd/amigaoslink.c
 @@ -770,6 +770,23 @@ get_relocated_section_contents (
@@ -61,3 +61,6 @@ index 6d8a54ec..86976026 100644
  		  break;
  		}
  	    }
+-- 
+2.43.0
+

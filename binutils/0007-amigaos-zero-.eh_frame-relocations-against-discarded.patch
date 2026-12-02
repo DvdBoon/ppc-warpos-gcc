@@ -1,7 +1,7 @@
-From ab7328b097c6d7e487da065e743ed766389fa72e Mon Sep 17 00:00:00 2001
+From e109559780a05c7dbbbe4804e69696d68bcb3884 Mon Sep 17 00:00:00 2001
 From: Dennis van der Boon <dennisvdboon@gmail.com>
 Date: Sun, 29 Nov 2026 16:23:29 +0100
-Subject: [PATCH 08/10] amigaos: zero .eh_frame relocations against discarded
+Subject: [PATCH 7/9] amigaos: zero .eh_frame relocations against discarded
  comdat members
 
 A std::filesystem program fails to link: .eh_frame carries a
@@ -32,7 +32,7 @@ Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
  1 file changed, 29 insertions(+)
 
 diff --git a/bfd/amigaoslink.c b/bfd/amigaoslink.c
-index 64b53d18..f8c500b6 100644
+index 7244d3c3..210f9c8d 100644
 --- a/bfd/amigaoslink.c
 +++ b/bfd/amigaoslink.c
 @@ -998,6 +998,35 @@ amiga_perform_reloc (

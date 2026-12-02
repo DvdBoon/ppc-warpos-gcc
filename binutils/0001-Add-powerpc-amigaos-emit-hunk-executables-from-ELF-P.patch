@@ -1,7 +1,7 @@
-From 20e226b022c670f7fbc14ca31480d7372c29b93a Mon Sep 17 00:00:00 2001
+From ad1dfecfe6640cc4e56f8542f0f569b9271e8174 Mon Sep 17 00:00:00 2001
 From: Dennis van der Boon <dennisvdboon@gmail.com>
 Date: Sat, 28 Nov 2026 23:10:27 +0100
-Subject: [PATCH 1/7] Add powerpc-amigaos: emit hunk executables from ELF
+Subject: [PATCH 1/9] Add powerpc-amigaos: emit hunk executables from ELF
  PowerPC objects
 
 GNU ld can now link gcc's ELF32 PowerPC objects straight into an AmigaOS
@@ -60,7 +60,7 @@ so without failing the link.
 
 Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
 ---
- bfd/amigaos.c           | 13 ++++++++---
+ bfd/amigaos.c           | 11 +++++++--
  bfd/amigaoslink.c       | 52 ++++++++++++++++++++++++++++++++++++++++-
  bfd/bfd.c               |  9 ++++++-
  bfd/config.bfd          |  5 ++++
@@ -68,21 +68,12 @@ Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
  ld/configure.tgt        |  2 ++
  ld/emulparams/amiga.sh  |  2 +-
  ld/scripttempl/amiga.sc | 32 ++++++++++++++++++++++++-
- 8 files changed, 109 insertions(+), 7 deletions(-)
+ 8 files changed, 108 insertions(+), 6 deletions(-)
 
 diff --git a/bfd/amigaos.c b/bfd/amigaos.c
-index 32285d5f..81e952c0 100644
+index 32285d5f..9b65e719 100644
 --- a/bfd/amigaos.c
 +++ b/bfd/amigaos.c
-@@ -277,7 +277,7 @@ static int amiga_generic_stat_arch_elt PARAMS ((bfd *, struct stat *));
- static bool amiga_gc_sections (bfd *abfd, struct bfd_link_info *info);
- 
- 
--/* #define DEBUG_AMIGA 1 */
-+#define DEBUG_AMIGA 1
- #if DEBUG_AMIGA
- #include <stdarg.h>
- static void
 @@ -474,7 +474,7 @@ amiga_object_p (bfd * abfd)
  
    /* Set default architecture to m68k:68000.  */
@@ -373,3 +364,6 @@ index a5ead83d..2d229a4a 100644
 -EOF
 \ No newline at end of file
 +EOF
+-- 
+2.43.0
+

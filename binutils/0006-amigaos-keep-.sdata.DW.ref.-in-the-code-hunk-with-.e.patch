@@ -1,7 +1,7 @@
-From 7b1e99c4467007d005a664b487dca612c0831536 Mon Sep 17 00:00:00 2001
+From 631e1f03284964b039968652aba198c1fc40ff77 Mon Sep 17 00:00:00 2001
 From: Dennis van der Boon <dennisvdboon@gmail.com>
 Date: Sun, 29 Nov 2026 11:53:06 +0100
-Subject: [PATCH 7/7] amigaos: keep .sdata.DW.ref.* in the code hunk with
+Subject: [PATCH 6/9] amigaos: keep .sdata.DW.ref.* in the code hunk with
  .eh_frame
 
 C++ could not be linked: the .eh_frame CIE reaches
@@ -53,3 +53,6 @@ index 55a7e12a..843e6199 100644
      *(.eh_frame)
      *(.gcc_except_table*)
      *(SORT_BY_NAME(.list___EH_FRAME*))
+-- 
+2.43.0
+

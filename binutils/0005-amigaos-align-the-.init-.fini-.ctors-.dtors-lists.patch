@@ -1,7 +1,7 @@
-From 74c03c8737f13f63552b68fddef0cc3aebe22c52 Mon Sep 17 00:00:00 2001
+From 4d5ea0e3939083d57dbaeeaa6ea0bb70f1fb48a3 Mon Sep 17 00:00:00 2001
 From: Dennis van der Boon <dennisvdboon@gmail.com>
 Date: Sun, 29 Nov 2026 01:40:58 +0100
-Subject: [PATCH 6/7] amigaos: align the .init/.fini/.ctors/.dtors lists
+Subject: [PATCH 5/9] amigaos: align the .init/.fini/.ctors/.dtors lists
 
 These four input sections have alignment 1, so the preceding output
 section contents could leave the list starting on an odd boundary.  In a
@@ -46,3 +46,6 @@ index 2d229a4a..55a7e12a 100644
      *(.dtors)
      *(SORT_BY_NAME(.dtors.*))
      ${CONSTRUCTING+CONSTRUCTORS}    
+-- 
+2.43.0
+

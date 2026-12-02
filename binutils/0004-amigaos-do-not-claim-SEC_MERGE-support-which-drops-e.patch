@@ -1,7 +1,7 @@
-From 18b2b87f99d3ba64c005455fa318597e7c27e6e0 Mon Sep 17 00:00:00 2001
+From ce0efbe48ca392952420980d8fb32fda0561e5e5 Mon Sep 17 00:00:00 2001
 From: Dennis van der Boon <dennisvdboon@gmail.com>
 Date: Sun, 29 Nov 2026 01:40:58 +0100
-Subject: [PATCH 5/7] amigaos: do not claim SEC_MERGE support, which drops
+Subject: [PATCH 4/9] amigaos: do not claim SEC_MERGE support, which drops
  every string literal
 
 No program linked to a hunk executable could print anything, because
@@ -45,7 +45,7 @@ Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
  1 file changed, 2 insertions(+), 1 deletion(-)
 
 diff --git a/bfd/amigaos.c b/bfd/amigaos.c
-index 81e952c0..cdf90466 100644
+index 9b65e719..4b053efd 100644
 --- a/bfd/amigaos.c
 +++ b/bfd/amigaos.c
 @@ -5004,7 +5004,8 @@ const bfd_target amiga_vec =
@@ -58,3 +58,6 @@ index 81e952c0..cdf90466 100644
    bfd_getb64, bfd_getb_signed_64, bfd_putb64,
    bfd_getb32, bfd_getb_signed_32, bfd_putb32,
    bfd_getb16, bfd_getb_signed_16, bfd_putb16, /* data */
+-- 
+2.43.0
+

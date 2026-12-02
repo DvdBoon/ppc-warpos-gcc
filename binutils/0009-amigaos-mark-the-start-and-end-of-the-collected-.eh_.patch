@@ -1,7 +1,7 @@
-From d5728dac027337490b46b2abfda69f13399302cf Mon Sep 17 00:00:00 2001
+From af4c12c473a3d97776e52b0fe00f551298b9cf15 Mon Sep 17 00:00:00 2001
 From: Dennis van der Boon <dennisvdboon@gmail.com>
 Date: Sun, 29 Nov 2026 16:23:29 +0100
-Subject: [PATCH 10/10] amigaos: mark the start and end of the collected
+Subject: [PATCH 9/9] amigaos: mark the start and end of the collected
  .eh_frame
 
 C++ exceptions could never work in this format.  libgcc only unwinds

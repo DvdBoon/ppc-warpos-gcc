@@ -1,7 +1,7 @@
-From fb009631bd37ca3051aaff42a5bda43d61aec884 Mon Sep 17 00:00:00 2001
+From 4ca9217e302c7f6c6ca3a9f7cba9138bd720c591 Mon Sep 17 00:00:00 2001
 From: Dennis van der Boon <dennisvdboon@gmail.com>
 Date: Sun, 29 Nov 2026 00:00:23 +0100
-Subject: [PATCH 4/7] amigaos: apply PPC branch relocations (H_PC26)
+Subject: [PATCH 3/9] amigaos: apply PPC branch relocations (H_PC26)
 
 A -mrelocatable object is full of 26-bit branches: a call across
 translation units emits R_PPC_PLTREL24, and REL24 and LOCAL24PC appear
@@ -37,7 +37,7 @@ Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
  1 file changed, 37 insertions(+)
 
 diff --git a/bfd/amigaoslink.c b/bfd/amigaoslink.c
-index 86976026..64b53d18 100644
+index 2b82b0c2..7244d3c3 100644
 --- a/bfd/amigaoslink.c
 +++ b/bfd/amigaoslink.c
 @@ -818,6 +818,30 @@ my_add_to (
@@ -98,3 +98,6 @@ index 86976026..64b53d18 100644
        if (bfd_is_abs_section(target_section)) /* Ref to absolute hunk */
  	relocation=sym->value;
        else if (bfd_is_com_section(target_section)) /* Error.. */
+-- 
+2.43.0
+

@@ -6,7 +6,7 @@ toolchain.
 ## What it is for
 
 **`binutils/` — the hunk linker.** The gcc side alone does not produce an
-AmigaOS executable. These ten patches add a `powerpc-amigaos` target to BFD and
+AmigaOS executable. These nine patches add a `powerpc-amigaos` target to BFD and
 ld, so GNU ld writes a hunk executable carrying its own load-time relocations
 directly from gcc's ELF32 PowerPC objects — no `elf2exe2`, no `elf2exe3`.
 

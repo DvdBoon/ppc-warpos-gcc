@@ -1,8 +1,8 @@
-From 9d3875c2215d40207a1834f88df2594e36221796 Mon Sep 17 00:00:00 2001
+From 192f72c9c7016119b8d079b26bca6410ad1ae9a9 Mon Sep 17 00:00:00 2001
 From: Dennis van der Boon <dennisvdboon@gmail.com>
 Date: Sun, 29 Nov 2026 16:23:29 +0100
-Subject: [PATCH 09/10] amigaos: treat a weak undefined symbol as zero, not as
- an error
+Subject: [PATCH 8/9] amigaos: treat a weak undefined symbol as zero, not as an
+ error
 
 amiga_perform_reloc rejected every reference to an undefined symbol
 with bfd_reloc_undefined, weak or not.  aout_perform_reloc in the same
@@ -19,7 +19,7 @@ Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
  1 file changed, 16 insertions(+), 3 deletions(-)
 
 diff --git a/bfd/amigaoslink.c b/bfd/amigaoslink.c
-index f8c500b6..1987416b 100644
+index 210f9c8d..e77a0a5d 100644
 --- a/bfd/amigaoslink.c
 +++ b/bfd/amigaoslink.c
 @@ -1029,10 +1029,23 @@ amiga_perform_reloc (
