@@ -144,7 +144,11 @@ empty; both the 9.2.0 and 9.3.0 copies here now carry, at `:133-134`,
 
 so every compile through `--specs=warpup` is relocatable by default. Unlike a
 flag in `CFLAGS` it cannot be discarded by a configure script, and
-`-mno-relocatable` still opts out.
+`-mno-relocatable` still opts out. `warpup-spec-mrelocatable.patch` carries it;
+one hunk covers every version directory, since the copies differ only in the
+version string:
+
+    patch -p0 -d /gg/lib/gcc-lib/ppc-morphos/9.2.0 < warpup-spec-mrelocatable.patch
 
 **Fix the SDK's `sys/ioctl.h`.** `libstdc++-v3/config/io/basic_file_stdio.cc:364`
 has `showmanyc` call `ioctl`, which the SDK declared with no `extern "C"` guard,
