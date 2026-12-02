@@ -1,0 +1,35 @@
+Fill the warpup spec's empty *self_spec: with -mrelocatable
+
+The AmigaOS hunk format cannot express a 16-bit relocation half, so every
+object linked by the powerpc-amigaos ld must be built -mrelocatable and come
+out with zero ADDR16_HA/ADDR16_LO pairs.
+
+Putting the flag in CFLAGS/CXXFLAGS does not survive: a configure script can
+discard it, and one did -- libstdc++'s linkage.m4:359 drops CXXFLAGS, which
+cost 43 c++config.h macros before this was understood.  *self_spec: is applied
+to the driver's own command line (gcc/gcc.c:1609 registers the slot, :5077 and
+:5084 apply it), so it cannot be discarded, and the %{mrelocatable} already in
+the *asm: spec at line 2 then fires too.
+
+-mno-relocatable still opts out, and a file compiled with no flag at all comes
+out HA=0 LO=0.
+
+The spec ships this section empty.  The hunk below applies to the warpup spec
+in every gcc version directory -- the copies differ only in the version string
+on line 71.  Installed here in both 9.2.0 and 9.3.0 (backups
+warpup.pre-selfspec).
+
+    patch -p0 -d /gg/lib/gcc-lib/ppc-morphos/9.2.0 < warpup-spec-mrelocatable.patch
+    patch -p0 -d /gg/lib/gcc-lib/ppc-morphos/9.3.0 < warpup-spec-mrelocatable.patch
+
+--- warpup
++++ warpup
+@@ -131,7 +131,7 @@
+ 
+ 
+ *self_spec:
+-
++%{!mrelocatable:%{!mno-relocatable:-mrelocatable}}
+ 
+ *cpp_default:
+ 
