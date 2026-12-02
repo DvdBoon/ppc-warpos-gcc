@@ -111,55 +111,46 @@ together with `-mrelocatable`.
 
 **Use `-std=gnu++17`, not `-std=c++17`.** The strict form defines
 `__STRICT_ANSI__`, which takes newlib's `__POSIX_VISIBLE` to 0 and removes every
-declaration guarded by it. `fileno()` is one — `newlib/include/stdio.h:341` sits
-under `#if __POSIX_VISIBLE` at `:337`, and the macro form at `:738` is disabled
-by `#if 0`, so that declaration is the only one there is. Measured on one probe:
+declaration guarded by it — `fileno()` among them, and it has no macro fallback
+(`newlib/include/stdio.h:341`, guarded at `:337`; the macro at `:738` is behind
+`#if 0`). `open`, `write`, `close`, `fstat` and `ioctl` stay visible, so the
+breakage appears one function at a time rather than as an obvious wall. The
+`gnu++` variants are unaffected.
 
-    (no flag)     __STRICT_ANSI__=0  __POSIX_VISIBLE=200809  compiles
-    -std=gnu++14  __STRICT_ANSI__=0  __POSIX_VISIBLE=200809  compiles
-    -std=gnu++17  __STRICT_ANSI__=0  __POSIX_VISIBLE=200809  compiles
-    -std=c++17    __STRICT_ANSI__=1  __POSIX_VISIBLE=0       error: 'fileno'
-                                                             was not declared
+**libstdc++'s `c++config.h` comes out 43 macros thin, cause unestablished.** A
+build from these patches defines 135 `_GLIBCXX_*` against the stock header's
+171, missing `_GLIBCXX_HAS_GTHREADS`, the long-double math macros, `ISNAN`,
+`ISINF`, `FINITE`, `SINCOS*`, `STRTOLD` and `USE_C99` among others. The stock
+answers are the correct ones for this target. No run-time effect has shown up:
+a program exercising what each missing macro gates builds and runs, covering the
+C99 string conversions, `std::mutex`, the long-double `<cmath>` overloads,
+classification and `strtold`. `std::thread`, `std::future` and `std::call_once`
+are untested.
 
-`open`, `write`, `close`, `fstat` and `ioctl` do stay visible under
-`-std=c++17`, so the breakage surfaces one function at a time rather than as an
-obvious wall.
+**Debug info here is stabs, not DWARF**, so strip archives with
+`strip --strip-debug` followed by `ranlib`. Executables carry no stabs — the
+linker script does not collect those sections — so for them use `ld -s`, which
+drops the `HUNK_SYMBOL` blocks.
 
-**`-mrelocatable` belongs in the spec, not in `CFLAGS`/`CXXFLAGS`.** The hunk
-format cannot express a 16-bit relocation half, so everything has to be built
-with it and `ADDR16_HA`/`ADDR16_LO` must come out at zero. The `warpup` spec
-ships an empty `*self_spec:` section (line 133 in both the 9.2.0 and 9.3.0
-copies); filling it with
+## Two things a fresh install needs, both already done here
 
+**Fill the `warpup` spec's `*self_spec:`.** The hunk format cannot express a
+16-bit relocation half, so everything has to be built with `-mrelocatable` and
+`ADDR16_HA`/`ADDR16_LO` must come out at zero. The spec ships that section
+empty; both the 9.2.0 and 9.3.0 copies here now carry, at `:133-134`,
+
+    *self_spec:
     %{!mrelocatable:%{!mno-relocatable:-mrelocatable}}
 
-makes every compile through `--specs=warpup` relocatable by default. Unlike a
+so every compile through `--specs=warpup` is relocatable by default. Unlike a
 flag in `CFLAGS` it cannot be discarded by a configure script, and
 `-mno-relocatable` still opts out.
 
-**libstdc++'s `c++config.h` comes out 43 macros thin, cause unestablished.** A
-build from these patches produces 135 `_GLIBCXX_*` defines against the stock
-header's 171, missing `_GLIBCXX_HAS_GTHREADS`, the long-double math macros,
-`ISNAN`, `ISINF`, `FINITE`, `SINCOS*`, `STRTOLD`, `USE_C99` and others. The
-stock answers look like the right ones: 33 of those 34 functions are defined in
-the installed archives. It appears to cost nothing at run time — a program
-exercising what each macro gates compiles with 0 errors, links with 0 undefined
-references, and passes all 31 of its blocks on hardware, covering the C99 string
-conversions, `std::mutex`, the long-double `<cmath>` overloads, classification
-and `strtold`. Not covered: `std::thread` creation, `std::future`,
-`std::call_once`.
-
-**C++ programs that touch a `filebuf` need the SDK's `sys/ioctl.h` fixed
-first.** `libstdc++-v3/config/io/basic_file_stdio.cc:364` has `showmanyc` call
-`ioctl`, which the SDK declares with no `extern "C"` guard, so a C++ translation
-unit mangles it to `_Z5ioctlimz` while `libglosswos.a:ioctl.o`, compiled as C,
-exports the plain name. The fixed header is `netinclude/sys/ioctl.h` in
-DvdBoon/Newlib_WarpOS, commit `5839081`. `-D_GLIBCXX_NO_IOCTL` silences it by
-compiling the call out, but WarpOS does have `ioctl`, so that costs
-`in_avail()` on pipes and sockets.
-
-**Debug info here is stabs, not DWARF.** Each libgcc member carried a `.stab`
-and a 98305-byte `.stabstr`; `strip --strip-debug` followed by `ranlib` took
-`libgccwos.a` from 12943298 bytes to 212290. Executables never contain stabs
-because the linker script does not collect those sections — their only
-strippable content is the `HUNK_SYMBOL` blocks, which `ld -s` removes.
+**Fix the SDK's `sys/ioctl.h`.** `libstdc++-v3/config/io/basic_file_stdio.cc:364`
+has `showmanyc` call `ioctl`, which the SDK declared with no `extern "C"` guard,
+so a C++ translation unit mangled it to `_Z5ioctlimz` while
+`libglosswos.a:ioctl.o`, compiled as C, exports the plain name — no C++ program
+touching a `filebuf` would link. The fixed header is `netinclude/sys/ioctl.h` in
+DvdBoon/Newlib_WarpOS, commit `5839081`, and it is the one installed here.
+`-D_GLIBCXX_NO_IOCTL` would silence the problem by compiling the call out, but
+WarpOS has `ioctl`, so that costs `in_avail()` on pipes and sockets.
