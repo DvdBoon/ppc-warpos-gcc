@@ -5,10 +5,11 @@ toolchain.
 
 ## What it is for
 
-**`binutils/` — the hunk linker, and one gas fix.** The gcc side alone does not produce an
-AmigaOS executable. These ten patches add a `powerpc-amigaos` target to BFD and
-ld, so GNU ld writes a hunk executable carrying its own load-time relocations
-directly from gcc's ELF32 PowerPC objects — no `elf2exe2`, no `elf2exe3`.
+**`binutils/` — the hunk linker, plus one gas fix.** The gcc side alone does
+not produce an AmigaOS executable. These ten patches add a `powerpc-amigaos`
+target to BFD and ld, so GNU ld writes a hunk executable carrying its own
+load-time relocations directly from gcc's ELF32 PowerPC objects — no
+`elf2exe2`, no `elf2exe3`.
 
 They are against **binutils 2.46.0**, specifically commit `a50544a9` of bebbo's
 amiga binutils-gdb, because that tree already carries the Amiga hunk backend
@@ -17,19 +18,21 @@ own binutils is 2.33.1 and has no hunk backend, so the series does not apply
 there.
 
 What they do, in order: add the target and route ELF inputs through the amiga
-backend; enable the backend's debug output; make an inexpressible relocation
-fail the link instead of silently writing a bad file; apply PPC branch
-relocations as `H_PC26`; stop the backend claiming `SEC_MERGE` support, which
-had been dropping every string literal from the output; align the
-`.init`/`.fini`/`.ctors`/`.dtors` lists; keep `.sdata.DW.ref.*` in the code hunk
-with `.eh_frame`; zero `.eh_frame` relocations naming a comdat member the ELF
-reader discarded as a duplicate, which is what ELF itself does; treat a weak
-undefined symbol as zero rather than failing the link, as the a.out applier in
-the same file always has; and mark the start and end of the collected
-`.eh_frame` so the table can be registered at run time. The tenth patch is in gas
-rather than ld: bebbo's tree stores a baserel flag into every target's
-`tc_fix_data`, which only compiles where that field is scalar — it is a struct
-for powerpc and eight other targets — so gas could not be built at all.
+backend; make an inexpressible relocation fail the link instead of silently
+writing a bad file; apply PPC branch relocations as `H_PC26`; stop the backend
+claiming `SEC_MERGE` support, which had been dropping every string literal from
+the output; align the `.init`/`.fini`/`.ctors`/`.dtors` lists; keep
+`.sdata.DW.ref.*` in the code hunk with `.eh_frame`; zero `.eh_frame`
+relocations naming a comdat member the ELF reader discarded as a duplicate,
+which is what ELF itself does; treat a weak undefined symbol as zero rather
+than failing the link, as the a.out applier in the same file always has; and
+mark the start and end of the collected `.eh_frame` so the table can be
+registered at run time.
+
+The tenth is in gas rather than ld: bebbo's tree stores a baserel flag into
+every target's `tc_fix_data`, which only compiles where that field is scalar —
+it is a struct for powerpc and eight other targets — so gas could not be built
+at all.
 
 One thing to know when reading that code: LoadSeg places each hunk
 independently, so a PC-relative reference only survives if both ends sit in the
@@ -63,8 +66,7 @@ hardware results.
 
     <srcdir>/configure --target=powerpc-amigaos \
       --disable-werror --disable-nls --enable-plugins
-    make all-binutils    # gas, ar, ranlib, nm-new, objdump
-    make -C bfd
+    make all-binutils    # bfd, gas, ar, ranlib, nm-new, objdump
     make -C ld           # produces ld/ld-new
 
 The patches must go on in sequence — `git apply` of all ten at once fails,
@@ -129,9 +131,9 @@ breakage appears one function at a time rather than as an obvious wall. The
 the `*self_spec:` section below fixes.** `libstdc++-v3/linkage.m4:359` assigns
 `CXXFLAGS='-fno-builtin -D_GNU_SOURCE'`, which discards an `-mrelocatable`
 passed in `CXXFLAGS`, so every configure test after that line compiled
-non-relocatable against relocatable libraries and failed to link — 73 `failed to
-merge target specific data` in that build's `config.log`, and `checking for sin
-in -lm` 0 times. The build then defined 135 `_GLIBCXX_*` against the stock
+non-relocatable against relocatable libraries and failed to link — 73 `failed
+to merge target specific data` in that build's `config.log`, and `checking for
+sin in -lm` 0 times. The build then defined 135 `_GLIBCXX_*` against the stock
 header's 171, missing `_GLIBCXX_HAS_GTHREADS`, the long-double math macros,
 `ISNAN`, `ISINF`, `FINITE`, `SINCOS*`, `STRTOLD` and `USE_C99` among others.
 Injecting `-mrelocatable` from the spec instead of `CXXFLAGS` is what makes it
