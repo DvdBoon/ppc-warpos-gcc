@@ -63,7 +63,7 @@ hardware results.
 
     <srcdir>/configure --target=powerpc-amigaos \
       --disable-werror --disable-nls --enable-plugins
-    make all-ld          # expected to fail in gas, see Known issues
+    make all-binutils    # gas, ar, ranlib, nm-new, objdump
     make -C bfd
     make -C ld           # produces ld/ld-new
 
@@ -78,6 +78,25 @@ The resulting `ld-new` reports:
 Verified end to end: a fresh clone, `git am` of the series onto stock
 `a50544a9`, then the sequence above, produces an `ld-new` that links a WarpOS
 hello-world byte-identical to the executable tested on real hardware.
+
+### ar and ranlib — needed for mixed 68k/PPC archives
+
+`make all-binutils` also produces `ar`, `ranlib`, `nm-new` and `objdump` linked
+against this `bfd`, and for some work they are not optional. They need no patch
+of their own; they simply have to come from this tree rather than from the
+MorphOS SDK.
+
+The case that forced it: a library whose 68k parts must stay 68k code (an
+input.device handler, Run68K callees) has 68k hunk objects alongside
+`elf32-powerpc` ones. `ld-new` links such a mixture when the hunk objects are
+compiled `-fno-leading-underscore`, so their symbols match what the PPC side
+references. But the SDK's `ppc-morphos-ar` has no Amiga BFD backend: it stores
+the hunk members happily and then indexes none of their symbols, so `ld` never
+opens them and every symbol they define comes out undefined. Measured on
+libSDL: 425 armap entries with the SDK's `ar` against 428 with this one, the
+three missing entries being exactly the 68k symbols. With this `ar` and
+`ranlib`, `objdump -f` on the archive reports 3 "file format amiga" members
+plus 57 `elf32-powerpc`, and a client links it with a plain `-l` switch.
 
 ### The gthr patch
 
@@ -95,19 +114,18 @@ automatically.
 
 ## Known issues
 
-**`make all-ld` stops in gas, and that is expected.** Three compile errors
-against this tree's `fix_new_exp` signature:
+**`make all-binutils` used to stop in gas; patch 0010 fixes that.** Before it,
+three compile errors against this tree's `fix_new_exp` signature:
 
     gas/write.c:186: incompatible types when assigning to type
                      'struct _ppc_fix_extra' from type 'int'
     gas/config/tc-ppc.c:4093: too few arguments to function 'fix_new_exp'
     gas/config/tc-ppc.c:4105: too few arguments to function 'fix_new_exp'
 
-Not caused by these patches. The `ppc-*-amigaos*) fmt=elf` line patch 0001 adds
-to `gas/configure.tgt` exists so the tree configures; it does not give a working
-PowerPC assembler. The failure comes after the subdirectories are configured, so
-`bfd` and `ld` build directly afterwards and both complete cleanly. Objects to
-be linked come from `ppc-morphos-gcc`, so nothing here assembles anything.
+With 0010 applied, `make all-binutils` completes and `gas/as-new` assembles a
+trivial PowerPC input to an ELF object. Only that much is tested: nothing in
+this toolchain assembles anything in normal use, because objects come from
+`ppc-morphos-gcc`, which uses the SDK's own assembler.
 
 **The `libb32` multilib cannot be built relocatable.** gas rejects baserel32
 together with `-mrelocatable`.
