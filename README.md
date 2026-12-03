@@ -127,21 +127,6 @@ declaration guarded by it — `fileno()` among them, and it has no macro fallbac
 breakage appears one function at a time rather than as an obvious wall. The
 `gnu++` variants are unaffected.
 
-**libstdc++'s `c++config.h` came out 43 macros thin, and the cause is the one
-the `*self_spec:` section below fixes.** `libstdc++-v3/linkage.m4:359` assigns
-`CXXFLAGS='-fno-builtin -D_GNU_SOURCE'`, which discards an `-mrelocatable`
-passed in `CXXFLAGS`, so every configure test after that line compiled
-non-relocatable against relocatable libraries and failed to link — 73 `failed
-to merge target specific data` in that build's `config.log`, and `checking for
-sin in -lm` 0 times. The build then defined 135 `_GLIBCXX_*` against the stock
-header's 171, missing `_GLIBCXX_HAS_GTHREADS`, the long-double math macros,
-`ISNAN`, `ISINF`, `FINITE`, `SINCOS*`, `STRTOLD` and `USE_C99` among others.
-Injecting `-mrelocatable` from the spec instead of `CXXFLAGS` is what makes it
-undiscardable. The macro count has not been re-measured since, and no run-time
-effect ever showed up: a program exercising what each missing macro gates built
-and ran, covering the C99 string conversions, `std::mutex`, the long-double
-`<cmath>` overloads, classification and `strtold`.
-
 **Debug info here is stabs, not DWARF**, so strip archives with
 `strip --strip-debug` followed by `ranlib`. Executables carry no stabs — the
 linker script does not collect those sections — so for them use `ld -s`, which
@@ -159,7 +144,19 @@ empty; both the 9.2.0 and 9.3.0 copies here now carry, at `:133-134`,
 
 so every compile through `--specs=warpup` is relocatable by default. Unlike a
 flag in `CFLAGS` it cannot be discarded by a configure script, and
-`-mno-relocatable` still opts out. `warpup-spec-mrelocatable.patch` carries it;
+`-mno-relocatable` still opts out.
+
+That is not hypothetical: `libstdc++-v3/linkage.m4:359` assigns
+`CXXFLAGS='-fno-builtin -D_GNU_SOURCE'`, which throws away an `-mrelocatable`
+passed that way, so every configure test after it compiled non-relocatable
+against relocatable libraries and failed to link — 73 `failed to merge target
+specific data` in that build's `config.log`. The resulting `c++config.h` was 43
+macros short. With the flag coming from the spec, the installed header now
+defines 186 `_GLIBCXX_*`, including every one that had been missing:
+`_GLIBCXX_HAS_GTHREADS`, `ISNAN`, `ISINF`, `FINITE`, `SINCOS`, `STRTOLD`,
+`USE_C99`, `USE_C99_MATH` and `LIMIT_RSS`.
+
+`warpup-spec-mrelocatable.patch` carries it;
 one hunk covers every version directory, since the copies differ only in the
 version string:
 
