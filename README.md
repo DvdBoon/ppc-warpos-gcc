@@ -143,22 +143,10 @@ empty; both the 9.2.0 and 9.3.0 copies here now carry, at `:133-134`,
     %{!mrelocatable:%{!mno-relocatable:-mrelocatable}}
 
 so every compile through `--specs=warpup` is relocatable by default. Unlike a
-flag in `CFLAGS` it cannot be discarded by a configure script, and
-`-mno-relocatable` still opts out.
-
-That is not hypothetical: `libstdc++-v3/linkage.m4:359` assigns
-`CXXFLAGS='-fno-builtin -D_GNU_SOURCE'`, which throws away an `-mrelocatable`
-passed that way, so every configure test after it compiled non-relocatable
-against relocatable libraries and failed to link — 73 `failed to merge target
-specific data` in that build's `config.log`. The resulting `c++config.h` was 43
-macros short. With the flag coming from the spec, the installed header now
-defines 186 `_GLIBCXX_*`, including every one that had been missing:
-`_GLIBCXX_HAS_GTHREADS`, `ISNAN`, `ISINF`, `FINITE`, `SINCOS`, `STRTOLD`,
-`USE_C99`, `USE_C99_MATH` and `LIMIT_RSS`.
-
-`warpup-spec-mrelocatable.patch` carries it;
-one hunk covers every version directory, since the copies differ only in the
-version string:
+flag in `CFLAGS` it cannot be discarded by a configure script — libstdc++'s
+assigns over `CXXFLAGS` — and `-mno-relocatable` still opts out.
+`warpup-spec-mrelocatable.patch` carries it; one hunk covers every version
+directory, since the copies differ only in the version string:
 
     patch -p0 -d /gg/lib/gcc-lib/ppc-morphos/9.2.0 < warpup-spec-mrelocatable.patch
 
