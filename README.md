@@ -6,7 +6,7 @@ toolchain.
 ## What it is for
 
 **`binutils/` — the hunk linker.** The gcc side alone does not produce an
-AmigaOS executable. These nine patches add a `powerpc-amigaos` target to BFD and
+AmigaOS executable. These ten patches add a `powerpc-amigaos` target to BFD and
 ld, so GNU ld writes a hunk executable carrying its own load-time relocations
 directly from gcc's ELF32 PowerPC objects — no `elf2exe2`, no `elf2exe3`.
 
@@ -26,7 +26,10 @@ with `.eh_frame`; zero `.eh_frame` relocations naming a comdat member the ELF
 reader discarded as a duplicate, which is what ELF itself does; treat a weak
 undefined symbol as zero rather than failing the link, as the a.out applier in
 the same file always has; and mark the start and end of the collected
-`.eh_frame` so the table can be registered at run time.
+`.eh_frame` so the table can be registered at run time.  The tenth is in gas
+rather than ld: the same tree stores a baserel flag into every target's
+`tc_fix_data`, which only compiles where that field is scalar -- it is a struct
+for powerpc and eight other targets -- so gas could not be built at all.
 
 One thing to know when reading that code: LoadSeg places each hunk
 independently, so a PC-relative reference only survives if both ends sit in the

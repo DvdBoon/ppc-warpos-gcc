@@ -1,0 +1,80 @@
+From 0a0fda50043abd5960e293b5016de33d00607b06 Mon Sep 17 00:00:00 2001
+From: Dennis van der Boon <dennisvdboon@gmail.com>
+Date: Thu, 3 Dec 2026 11:34:02 +0100
+Subject: [PATCH] gas: make the amiga baserel fix data opt-in per target
+
+c109b0dd gave fix_new and fix_new_exp a trailing "int baserel" and stored it
+unconditionally as fixP->tc_fix_data for every target defining TC_FIX_TYPE.
+That only compiles where tc_fix_data is scalar: of the 20 targets defining
+TC_FIX_TYPE, 3 are (arm int, m68k char, sparc valueT), 9 are structs and the
+rest pointers.  So powerpc-amigaos could not build gas at all:
+
+  gas/write.c:186: incompatible types when assigning to type
+                   'struct _ppc_fix_extra' from type 'int'
+  gas/config/tc-ppc.c:4093,4105: too few arguments to function 'fix_new_exp'
+
+Guard the store with TC_FIX_DATA_BASEREL, define it in tc-m68k.h where
+tc-m68k.c:1331 reads the field, and pass the new argument at the two
+fix_new_exp call sites in tc-ppc.c.  No behaviour change for m68k.
+
+make all-binutils now completes: as-new assembles, and objdump reports both
+"amiga" and "elf32-powerpc" among its targets.
+
+Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+---
+ gas/config/tc-m68k.h | 1 +
+ gas/config/tc-ppc.c  | 4 ++--
+ gas/write.c          | 2 ++
+ 3 files changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/gas/config/tc-m68k.h b/gas/config/tc-m68k.h
+index 835027aa..6fd6c6af 100644
+--- a/gas/config/tc-m68k.h
++++ b/gas/config/tc-m68k.h
+@@ -115,6 +115,7 @@ extern struct relax_type md_relax_table[];
+ 
+ #define TC_FIX_TYPE char
+ #define TC_INIT_FIX_DATA(p)
++#define TC_FIX_DATA_BASEREL 1
+ 
+ /* We can't do a byte jump to the next instruction, so in that case
+    force word mode by faking AIM.  */
+diff --git a/gas/config/tc-ppc.c b/gas/config/tc-ppc.c
+index 7ba6c1ff..e4991048 100644
+--- a/gas/config/tc-ppc.c
++++ b/gas/config/tc-ppc.c
+@@ -4095,7 +4095,7 @@ md_assemble (char *str)
+ 			      size,
+ 			      &fixups[i].exp,
+ 			      pcrel,
+-			      fixups[i].reloc);
++			      fixups[i].reloc, 0);
+ 	}
+       else
+ 	{
+@@ -4107,7 +4107,7 @@ md_assemble (char *str)
+ 			      insn_length,
+ 			      &fixups[i].exp,
+ 			      (operand->flags & PPC_OPERAND_RELATIVE) != 0,
+-			      BFD_RELOC_NONE);
++			      BFD_RELOC_NONE, 0);
+ 	}
+       fixP->fx_pcrel_adjust = fixups[i].opindex;
+     }
+diff --git a/gas/write.c b/gas/write.c
+index c7388641..4cefe885 100644
+--- a/gas/write.c
++++ b/gas/write.c
+@@ -183,7 +183,9 @@ fix_new_internal (fragS *frag,		/* Which frag?  */
+ #endif
+ 
+ #ifdef TC_FIX_TYPE
++#ifdef TC_FIX_DATA_BASEREL
+   fixP->tc_fix_data = baserel;
++#endif
+   TC_INIT_FIX_DATA (fixP);
+ #endif
+ 
+-- 
+2.43.0
+
