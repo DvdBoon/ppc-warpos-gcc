@@ -18,21 +18,17 @@ own binutils is 2.33.1 and has no hunk backend, so the series does not apply
 there.
 
 What they do, in order: add the target and route ELF inputs through the amiga
-backend; make an inexpressible relocation fail the link instead of silently
-writing a bad file; apply PPC branch relocations as `H_PC26`; stop the backend
-claiming `SEC_MERGE` support, which had been dropping every string literal from
-the output; align the `.init`/`.fini`/`.ctors`/`.dtors` lists; keep
-`.sdata.DW.ref.*` in the code hunk with `.eh_frame`; zero `.eh_frame`
-relocations naming a comdat member the ELF reader discarded as a duplicate,
-which is what ELF itself does; treat a weak undefined symbol as zero rather
-than failing the link, as the a.out applier in the same file always has; and
-mark the start and end of the collected `.eh_frame` so the table can be
-registered at run time.
+backend; fail the link on a relocation the hunk format cannot express; apply
+PPC branch relocations as `H_PC26`; stop the backend claiming `SEC_MERGE`
+support it cannot honour; align the `.init`/`.fini`/`.ctors`/`.dtors` lists;
+keep `.sdata.DW.ref.*` in the code hunk with `.eh_frame`; zero `.eh_frame`
+relocations naming a comdat member the ELF reader discarded as a duplicate;
+treat a weak undefined symbol as zero; and mark the start and end of the
+collected `.eh_frame` so the table can be registered at run time.
 
-The tenth is in gas rather than ld: bebbo's tree stores a baserel flag into
-every target's `tc_fix_data`, which only compiles where that field is scalar —
-it is a struct for powerpc and eight other targets — so gas could not be built
-at all.
+The tenth is in gas rather than ld: it makes the amiga baserel fix data opt-in
+per target, so a target whose `tc_fix_data` is a struct — powerpc among nine —
+compiles.
 
 One thing to know when reading that code: LoadSeg places each hunk
 independently, so a PC-relative reference only survives if both ends sit in the
@@ -43,13 +39,13 @@ same hunk.
 the **WarpOS** implementation, not the MorphOS one:
 
 1. `__gthread_mutex_timedlock`, `__gthread_recursive_mutex_timedlock` and
-   `__gthread_cond_wait_recursive` were declared and never defined.
-2. `__gthread_mutex_trylock` did not increment the counter that
+   `__gthread_cond_wait_recursive` are declared and never defined.
+2. `__gthread_mutex_trylock` does not increment the counter that
    `__gthread_mutex_unlock` always decrements.
-3. The timed functions treated libstdc++'s absolute deadline as a relative
-   interval. `__gthread_cond_timedwait` had the same defect.
-4. `__gthread_entry` ran the thread-specific destructor loop without checking
-   that `keystore` had been created.
+3. The timed functions treat libstdc++'s absolute deadline as a relative
+   interval, `__gthread_cond_timedwait` included.
+4. `__gthread_entry` runs the thread-specific destructor loop without checking
+   that `keystore` exists.
 
 The patch header carries the diagnosis, the file and line references and the
 hardware results.
