@@ -1,13 +1,18 @@
-From 0a0fda50043abd5960e293b5016de33d00607b06 Mon Sep 17 00:00:00 2001
+From be1bca26cdf0675d4e256745648dc6bf35bb4455 Mon Sep 17 00:00:00 2001
 From: Dennis van der Boon <dennisvdboon@gmail.com>
 Date: Thu, 3 Dec 2026 11:34:02 +0100
 Subject: [PATCH] gas: make the amiga baserel fix data opt-in per target
 
-c109b0dd gave fix_new and fix_new_exp a trailing "int baserel" and stored it
-unconditionally as fixP->tc_fix_data for every target defining TC_FIX_TYPE.
-That only compiles where tc_fix_data is scalar: of the 20 targets defining
-TC_FIX_TYPE, 3 are (arm int, m68k char, sparc valueT), 9 are structs and the
-rest pointers.  So powerpc-amigaos could not build gas at all:
+c109b0dd ("programs link and can be debugged using dwarf2") gave fix_new and
+fix_new_exp a trailing "int baserel" and added an unconditional store of it into
+fixP->tc_fix_data, guarded only by #ifdef TC_FIX_TYPE.  Before that commit
+write.c had nothing there but TC_INIT_FIX_DATA (fixP), and gas built for every
+target.
+
+That store only compiles where tc_fix_data is a scalar.  Of the 20 targets that
+define TC_FIX_TYPE, three are -- arm int, m68k char, sparc valueT -- nine are
+structs and the rest pointers.  So from that commit on, gas stops building for
+powerpc and the eight other struct targets:
 
   gas/write.c:186: incompatible types when assigning to type
                    'struct _ppc_fix_extra' from type 'int'
@@ -15,10 +20,13 @@ rest pointers.  So powerpc-amigaos could not build gas at all:
 
 Guard the store with TC_FIX_DATA_BASEREL, define it in tc-m68k.h where
 tc-m68k.c:1331 reads the field, and pass the new argument at the two
-fix_new_exp call sites in tc-ppc.c.  No behaviour change for m68k.
+fix_new_exp call sites in tc-ppc.c.  m68k keeps the behaviour it had; the other
+nineteen targets stop being handed a type they do not use.
 
-make all-binutils now completes: as-new assembles, and objdump reports both
-"amiga" and "elf32-powerpc" among its targets.
+With this applied, make all-binutils completes and gives an ar and ranlib
+carrying the Amiga BFD backend.  Those matter beyond gas: they are what let an
+archive hold 68k hunk members alongside elf32-powerpc ones with every symbol in
+the index, so a mixed 68k/PPC library links with a plain -l switch.
 
 Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
 ---
