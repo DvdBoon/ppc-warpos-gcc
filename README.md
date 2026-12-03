@@ -5,7 +5,7 @@ toolchain.
 
 ## What it is for
 
-**`binutils/` — the hunk linker.** The gcc side alone does not produce an
+**`binutils/` — the hunk linker, and one gas fix.** The gcc side alone does not produce an
 AmigaOS executable. These ten patches add a `powerpc-amigaos` target to BFD and
 ld, so GNU ld writes a hunk executable carrying its own load-time relocations
 directly from gcc's ELF32 PowerPC objects — no `elf2exe2`, no `elf2exe3`.
@@ -26,10 +26,10 @@ with `.eh_frame`; zero `.eh_frame` relocations naming a comdat member the ELF
 reader discarded as a duplicate, which is what ELF itself does; treat a weak
 undefined symbol as zero rather than failing the link, as the a.out applier in
 the same file always has; and mark the start and end of the collected
-`.eh_frame` so the table can be registered at run time.  The tenth is in gas
-rather than ld: the same tree stores a baserel flag into every target's
-`tc_fix_data`, which only compiles where that field is scalar -- it is a struct
-for powerpc and eight other targets -- so gas could not be built at all.
+`.eh_frame` so the table can be registered at run time. The tenth patch is in gas
+rather than ld: bebbo's tree stores a baserel flag into every target's
+`tc_fix_data`, which only compiles where that field is scalar — it is a struct
+for powerpc and eight other targets — so gas could not be built at all.
 
 One thing to know when reading that code: LoadSeg places each hunk
 independently, so a PC-relative reference only survives if both ends sit in the
@@ -114,19 +114,6 @@ automatically.
 
 ## Known issues
 
-**`make all-binutils` used to stop in gas; patch 0010 fixes that.** Before it,
-three compile errors against this tree's `fix_new_exp` signature:
-
-    gas/write.c:186: incompatible types when assigning to type
-                     'struct _ppc_fix_extra' from type 'int'
-    gas/config/tc-ppc.c:4093: too few arguments to function 'fix_new_exp'
-    gas/config/tc-ppc.c:4105: too few arguments to function 'fix_new_exp'
-
-With 0010 applied, `make all-binutils` completes and `gas/as-new` assembles a
-trivial PowerPC input to an ELF object. Only that much is tested: nothing in
-this toolchain assembles anything in normal use, because objects come from
-`ppc-morphos-gcc`, which uses the SDK's own assembler.
-
 **The `libb32` multilib cannot be built relocatable.** gas rejects baserel32
 together with `-mrelocatable`.
 
@@ -138,15 +125,20 @@ declaration guarded by it — `fileno()` among them, and it has no macro fallbac
 breakage appears one function at a time rather than as an obvious wall. The
 `gnu++` variants are unaffected.
 
-**libstdc++'s `c++config.h` comes out 43 macros thin, cause unestablished.** A
-build from these patches defines 135 `_GLIBCXX_*` against the stock header's
-171, missing `_GLIBCXX_HAS_GTHREADS`, the long-double math macros, `ISNAN`,
-`ISINF`, `FINITE`, `SINCOS*`, `STRTOLD` and `USE_C99` among others. The stock
-answers are the correct ones for this target. No run-time effect has shown up:
-a program exercising what each missing macro gates builds and runs, covering the
-C99 string conversions, `std::mutex`, the long-double `<cmath>` overloads,
-classification and `strtold`. `std::thread`, `std::future` and `std::call_once`
-are untested.
+**libstdc++'s `c++config.h` came out 43 macros thin, and the cause is the one
+the `*self_spec:` section below fixes.** `libstdc++-v3/linkage.m4:359` assigns
+`CXXFLAGS='-fno-builtin -D_GNU_SOURCE'`, which discards an `-mrelocatable`
+passed in `CXXFLAGS`, so every configure test after that line compiled
+non-relocatable against relocatable libraries and failed to link — 73 `failed to
+merge target specific data` in that build's `config.log`, and `checking for sin
+in -lm` 0 times. The build then defined 135 `_GLIBCXX_*` against the stock
+header's 171, missing `_GLIBCXX_HAS_GTHREADS`, the long-double math macros,
+`ISNAN`, `ISINF`, `FINITE`, `SINCOS*`, `STRTOLD` and `USE_C99` among others.
+Injecting `-mrelocatable` from the spec instead of `CXXFLAGS` is what makes it
+undiscardable. The macro count has not been re-measured since, and no run-time
+effect ever showed up: a program exercising what each missing macro gates built
+and ran, covering the C99 string conversions, `std::mutex`, the long-double
+`<cmath>` overloads, classification and `strtold`.
 
 **Debug info here is stabs, not DWARF**, so strip archives with
 `strip --strip-debug` followed by `ranlib`. Executables carry no stabs — the
@@ -171,11 +163,7 @@ version string:
 
     patch -p0 -d /gg/lib/gcc-lib/ppc-morphos/9.2.0 < warpup-spec-mrelocatable.patch
 
-**Fix the SDK's `sys/ioctl.h`.** `libstdc++-v3/config/io/basic_file_stdio.cc:364`
-has `showmanyc` call `ioctl`, which the SDK declared with no `extern "C"` guard,
-so a C++ translation unit mangled it to `_Z5ioctlimz` while
-`libglosswos.a:ioctl.o`, compiled as C, exports the plain name — no C++ program
-touching a `filebuf` would link. The fixed header is `netinclude/sys/ioctl.h` in
-DvdBoon/Newlib_WarpOS, commit `5839081`, and it is the one installed here.
-`-D_GLIBCXX_NO_IOCTL` would silence the problem by compiling the call out, but
-WarpOS has `ioctl`, so that costs `in_avail()` on pipes and sockets.
+**The SDK's `sys/ioctl.h` needs an `extern "C"` guard**, or no C++ program
+touching a `filebuf` links. That header is not in this repo: the fixed copy is
+`netinclude/sys/ioctl.h` in DvdBoon/Newlib_WarpOS, commit `5839081`, and it is
+the one installed here.
