@@ -1,0 +1,114 @@
+Rename the WarpOS gcc-threads files from gthr-morphos.* to gthr-warpos.*
+
+These two files have always been the WarpOS implementation, not the MorphOS
+one -- they define __gthread_* directly, while the MorphOS originals use a
+__gthr_morphos_* indirection layer.  The name was simply inherited.  Measured
+before renaming: a case-insensitive search for "morphos" across both files
+found exactly one occurrence, the #include on line 8 of the .c.  Nothing
+inside any function mentions it.
+
+A unified diff cannot express a rename, so do the three moves first, from the
+top of the tree:
+
+    cd libgcc/config/rs6000
+    mv gthr-morphos.c gthr-warpos.c
+    mv gthr-morphos.h gthr-warpos.h
+    mv t-gthr-morphos t-gthr-warpos
+    cd -
+    patch -p1 < warpos-gthr-rename.patch
+
+The patch then updates the six places that name the old files: the .c's own
+include, t-gthr-warpos's LIB2ADD, libgcc/config.host's tmake_file for
+powerpc-*-morphos*, and the thread_header line in config/gthr.m4 and in both
+generated configure scripts (libgcc and libstdc++-v3).
+
+The --enable-threads=morphos CASE LABEL is deliberately left alone.  It is a
+configure-time choice baked into an installed compiler -- ppc-morphos-gcc -v
+reports "Thread model: morphos" -- so renaming it would force a gcc
+reconfigure and a full libgcc and libstdc++ rebuild for no functional gain.
+
+AFTER A RENAME, DELETE THE BUILD DIRECTORY'S gthr-default.h.  libgcc's
+Makefile rule is
+
+    gthr-default.h: $(srcdir)/$(thread_header)
+	    -$(LN_S) $< $@
+
+and the leading "-" makes make IGNORE a failure.  An existing symlink from an
+earlier build is not replaced; it is left pointing at a file that no longer
+exists, make logs "ln: failed to create symbolic link: File exists" and
+carries on, and the build then fails further down for reasons that look
+unrelated.  Delete the stale gthr-<old>.o and .dep too.
+
+Measured: libgcc rebuilt after this rename gives 152 members and HA=0 LO=0,
+the same as before, with the entire member-list difference being
+gthr-morphos.o becoming gthr-warpos.o, an identical set of 302 global
+symbols, and identical .text, .bss, .got2, .rodata and .eh_frame sizes.
+
+diff -urN ra/config/gthr.m4 rb/config/gthr.m4
+--- a/config/gthr.m4	2026-12-05 09:55:51.105463000 +0100
++++ b/config/gthr.m4	2026-12-05 09:55:51.361360400 +0100
+@@ -21,7 +21,7 @@
+     tpf)	thread_header=config/s390/gthr-tpf.h ;;
+     vxworks)	thread_header=config/gthr-vxworks.h ;;
+     win32)	thread_header=config/i386/gthr-win32.h ;;
+-    morphos)	thread_header=config/rs6000/gthr-morphos.h ;;
++    morphos)	thread_header=config/rs6000/gthr-warpos.h ;;
+ esac
+ AC_SUBST(thread_header)
+ ])
+diff -urN ra/libgcc/config/rs6000/gthr-warpos.c rb/libgcc/config/rs6000/gthr-warpos.c
+--- a/libgcc/config/rs6000/gthr-warpos.c	2026-12-05 09:55:51.075672400 +0100
++++ b/libgcc/config/rs6000/gthr-warpos.c	2026-12-05 09:55:51.298810300 +0100
+@@ -5,7 +5,7 @@
+  * (c) 2018 by Sebastian Bauer
+  */
+ 
+-#include "gthr-morphos.h"
++#include "gthr-warpos.h"
+ 
+ #include <assert.h>
+ #include <errno.h>
+diff -urN ra/libgcc/config/rs6000/t-gthr-warpos rb/libgcc/config/rs6000/t-gthr-warpos
+--- a/libgcc/config/rs6000/t-gthr-warpos	2026-12-05 09:55:51.086686400 +0100
++++ b/libgcc/config/rs6000/t-gthr-warpos	2026-12-05 09:55:51.308319600 +0100
+@@ -1 +1 @@
+-LIB2ADD = $(srcdir)/config/rs6000/gthr-morphos.c
+\ No newline at end of file
++LIB2ADD = $(srcdir)/config/rs6000/gthr-warpos.c
+\ No newline at end of file
+diff -urN ra/libgcc/config.host rb/libgcc/config.host
+--- a/libgcc/config.host	2026-12-05 09:55:51.096285100 +0100
++++ b/libgcc/config.host	2026-12-05 09:55:51.352421000 +0100
+@@ -1090,7 +1090,7 @@
+ 	esac
+ 	;;
+ powerpc-*-morphos*)
+-	tmake_file="${tmake_file} rs6000/t-ppccomm rs6000/t-savresfgpr rs6000/t-crtstuff t-crtstuff-pic t-fdpbit rs6000/t-gthr-morphos"
++	tmake_file="${tmake_file} rs6000/t-ppccomm rs6000/t-savresfgpr rs6000/t-crtstuff t-crtstuff-pic t-fdpbit rs6000/t-gthr-warpos"
+ 	extra_parts="$extra_parts crtbegin.o crtend.o crtbeginS.o crtendS.o crtbeginT.o ecrti.o ecrtn.o ncrti.o ncrtn.o"
+ 	;;
+ powerpc-*-netbsd*)
+diff -urN ra/libgcc/configure rb/libgcc/configure
+--- a/libgcc/configure	2026-12-05 09:55:51.116969400 +0100
++++ b/libgcc/configure	2026-12-05 09:55:51.515686100 +0100
+@@ -5550,7 +5550,7 @@
+     tpf)	thread_header=config/s390/gthr-tpf.h ;;
+     vxworks)	thread_header=config/gthr-vxworks.h ;;
+     win32)	thread_header=config/i386/gthr-win32.h ;;
+-    morphos)	thread_header=config/rs6000/gthr-morphos.h ;;
++    morphos)	thread_header=config/rs6000/gthr-warpos.h ;;
+ esac
+ 
+ 
+diff -urN ra/libstdc++-v3/configure rb/libstdc++-v3/configure
+--- a/libstdc++-v3/configure	2026-12-05 09:55:51.156696300 +0100
++++ b/libstdc++-v3/configure	2026-12-05 09:55:53.548317900 +0100
+@@ -15426,7 +15426,7 @@
+     tpf)	thread_header=config/s390/gthr-tpf.h ;;
+     vxworks)	thread_header=config/gthr-vxworks.h ;;
+     win32)	thread_header=config/i386/gthr-win32.h ;;
+-    morphos)	thread_header=config/rs6000/gthr-morphos.h ;;
++    morphos)	thread_header=config/rs6000/gthr-warpos.h ;;
+ esac
+ 
+ 

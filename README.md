@@ -34,9 +34,16 @@ One thing to know when reading that code: LoadSeg places each hunk
 independently, so a PC-relative reference only survives if both ends sit in the
 same hunk.
 
+**`warpos-gthr-rename.patch` — gthr-morphos.\* becomes gthr-warpos.\*.** The two
+files have always been the **WarpOS** implementation, not the MorphOS one; they
+define `__gthread_*` directly while the MorphOS originals go through a
+`__gthr_morphos_*` indirection layer. Only the name was inherited, and a search
+for "morphos" across both files found exactly one occurrence — the `#include` on
+line 8. Apply this one first; its header gives the three `mv` commands a unified
+diff cannot express.
+
 **`warpos-gthr-fixes.patch` — four defects in gcc-threads.** In
-`libgcc/config/rs6000/gthr-morphos.c` and `.h`, which despite their names are
-the **WarpOS** implementation, not the MorphOS one:
+`libgcc/config/rs6000/gthr-warpos.c` and `.h`:
 
 1. `__gthread_mutex_timedlock`, `__gthread_recursive_mutex_timedlock` and
    `__gthread_cond_wait_recursive` are declared and never defined.
@@ -96,19 +103,42 @@ three missing entries being exactly the 68k symbols. With this `ar` and
 `ranlib`, `objdump -f` on the archive reports 3 "file format amiga" members
 plus 57 `elf32-powerpc`, and a client links it with a plain `-l` switch.
 
-### The gthr patch
+### The gthr patches
 
-From the top of a patched gcc-9.2.0 tree:
+From the top of a patched gcc-9.2.0 tree, rename first, then fix:
 
+    cd libgcc/config/rs6000
+    mv gthr-morphos.c gthr-warpos.c
+    mv gthr-morphos.h gthr-warpos.h
+    mv t-gthr-morphos t-gthr-warpos
+    cd -
+    patch -p1 < warpos-gthr-rename.patch
     patch -p1 < warpos-gthr-fixes.patch
 
-Keep the MorphOS originals beside them under some suffix before editing: a
-comparison run against a name that does not exist greps two empty files and
-reports "nothing missing", which is worse than no comparison at all.
+Verified on the pristine tree from `gcc9.tar.gz`: the rename patch touches 6
+files, the fixes patch 2, and all seven resulting files come out
+**byte-identical** to the working tree they were generated from, with no
+`.orig` or `.rej` left behind.
+
+Keep the MorphOS originals beside them under some suffix before editing —
+here `gthr-morphos.c.mos-backup` and `gthr-morphos.h.mos-backup`. A comparison
+run against a name that does not exist greps two empty files and reports
+"nothing missing", which is worse than no comparison at all.
+
+**After any rename, delete the build directory's `gthr-default.h`.** libgcc's
+rule is `gthr-default.h: $(srcdir)/$(thread_header)` with `-$(LN_S) $< $@`, and
+the leading `-` makes make ignore a failure — a symlink from an earlier build is
+left pointing at a file that no longer exists and the build fails further down
+for reasons that look unrelated. Delete the stale `gthr-<old>.o` and `.dep` too.
 
 libstdc++'s configure regenerates `bits/gthr-default.h` from
-`libgcc/config/rs6000/gthr-morphos.h`, so a libstdc++ build picks the patch up
+`libgcc/config/rs6000/gthr-warpos.h`, so a libstdc++ build picks the patches up
 automatically.
+
+The `--enable-threads=morphos` case label is left alone on purpose: it is a
+configure-time choice baked into the installed compiler, so renaming it would
+force a gcc reconfigure and a full libgcc and libstdc++ rebuild for no
+functional gain.
 
 ## Known issues
 

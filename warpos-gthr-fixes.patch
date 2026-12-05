@@ -1,9 +1,15 @@
-WarpOS gcc-threads fixes for gcc 9.2.0 (libgcc/config/rs6000/gthr-morphos.*)
+WarpOS gcc-threads fixes for gcc 9.2.0 (libgcc/config/rs6000/gthr-warpos.*)
 
-Despite the file names these are the WarpOS implementations, not the MorphOS
-ones; the MorphOS originals live beside them as gthr-morphos.corig/.horig.
+These are the WarpOS thread implementations.  Keep the MorphOS originals
+beside them under some suffix before editing -- here they are
+gthr-morphos.c.mos-backup and gthr-morphos.h.mos-backup -- because a
+comparison run against a name that does not exist greps two empty files and
+reports "nothing missing", which is worse than no comparison at all.
 
-Apply from the top of a patched gcc-9.2.0 tree:   patch -p1 < this-file
+Apply AFTER warpos-gthr-rename.patch, from the top of a patched gcc-9.2.0
+tree:
+
+    patch -p1 < warpos-gthr-fixes.patch
 
 1. Three functions were declared in the header and defined nowhere, all three
    required by libgcc/gthr.h and all three present on the MorphOS side:
@@ -63,9 +69,9 @@ it before timing anything.  The real overshoot therefore lies somewhere in
 0..20 ms; it is simply below what this clock can show.  What WaitTime() does
 with a request finer than that step is not measured.
 
-diff -urN a/libgcc/config/rs6000/gthr-morphos.c b/libgcc/config/rs6000/gthr-morphos.c
---- a/libgcc/config/rs6000/gthr-morphos.c	2026-11-29 13:14:00.822432009 +0100
-+++ b/libgcc/config/rs6000/gthr-morphos.c	2026-11-29 13:14:00.833573155 +0100
+diff -urN a/libgcc/config/rs6000/gthr-warpos.c b/libgcc/config/rs6000/gthr-warpos.c
+--- a/libgcc/config/rs6000/gthr-warpos.c	2026-12-05 09:55:04.253201800 +0100
++++ b/libgcc/config/rs6000/gthr-warpos.c	2026-12-05 09:55:04.292613700 +0100
 @@ -414,6 +414,7 @@
            ReleaseSemaphorePPC (&mx->u.i.sem);
            return EBUSY;
@@ -258,9 +264,9 @@ diff -urN a/libgcc/config/rs6000/gthr-morphos.c b/libgcc/config/rs6000/gthr-morp
    sigs = WaitTime(SIGF_SINGLE, timer);
  
    __gthread_mutex_lock (mutex);
-diff -urN a/libgcc/config/rs6000/gthr-morphos.h b/libgcc/config/rs6000/gthr-morphos.h
---- a/libgcc/config/rs6000/gthr-morphos.h	2026-11-29 13:14:00.829016992 +0100
-+++ b/libgcc/config/rs6000/gthr-morphos.h	2026-11-29 13:14:00.836198010 +0100
+diff -urN a/libgcc/config/rs6000/gthr-warpos.h b/libgcc/config/rs6000/gthr-warpos.h
+--- a/libgcc/config/rs6000/gthr-warpos.h	2026-12-05 09:55:04.265219300 +0100
++++ b/libgcc/config/rs6000/gthr-warpos.h	2026-12-05 09:55:04.299262200 +0100
 @@ -43,9 +43,11 @@
  
  typedef int __gthread_t;
