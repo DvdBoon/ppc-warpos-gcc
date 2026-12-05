@@ -1,4 +1,4 @@
-From be1bca26cdf0675d4e256745648dc6bf35bb4455 Mon Sep 17 00:00:00 2001
+From 80a7f63dbb25ffe889e034fa5fe1f365446d0bb7 Mon Sep 17 00:00:00 2001
 From: Dennis van der Boon <dennisvdboon@gmail.com>
 Date: Thu, 3 Dec 2026 11:34:02 +0100
 Subject: [PATCH] gas: make the amiga baserel fix data opt-in per target
@@ -9,10 +9,14 @@ fixP->tc_fix_data, guarded only by #ifdef TC_FIX_TYPE.  Before that commit
 write.c had nothing there but TC_INIT_FIX_DATA (fixP), and gas built for every
 target.
 
-That store only compiles where tc_fix_data is a scalar.  Of the 20 targets that
-define TC_FIX_TYPE, three are -- arm int, m68k char, sparc valueT -- nine are
-structs and the rest pointers.  So from that commit on, gas stops building for
-powerpc and the eight other struct targets:
+That store only compiles where tc_fix_data is a scalar.  Counted from
+gas/config/*.h: 20 headers define TC_FIX_TYPE, three as a scalar
+(tc-arm.h:113 int, tc-m68k.h:116 char, tc-sparc.h:141 valueT), seven as a
+pointer, and ten as a struct by value -- aarch64, ppc, alpha, spu, ia64, csky
+and riscv spell struct out, while tc-xtensa.h:356 and tc-tic6x.h:150 name
+typedefs of structs and tc-ns32k.h:90 defines an anonymous one inline.  So from
+that commit on, gas stops building for powerpc and the nine other struct
+targets:
 
   gas/write.c:186: incompatible types when assigning to type
                    'struct _ppc_fix_extra' from type 'int'
@@ -21,7 +25,9 @@ powerpc and the eight other struct targets:
 Guard the store with TC_FIX_DATA_BASEREL, define it in tc-m68k.h where
 tc-m68k.c:1331 reads the field, and pass the new argument at the two
 fix_new_exp call sites in tc-ppc.c.  m68k keeps the behaviour it had; the other
-nineteen targets stop being handed a type they do not use.
+nineteen targets stop being handed a type they do not use.  After this the
+macro has exactly two sites in the tree: tc-m68k.h defines it and write.c
+tests it, so no other target opts in.
 
 With this applied, make all-binutils completes and gives an ar and ranlib
 carrying the Amiga BFD backend.  Those matter beyond gas: they are what let an

@@ -33,9 +33,11 @@ compiles. Counted from `gas/config/*.h` in that tree: **20** headers define
 `tc-sparc.h:141` `valueT`), seven as a pointer, and **ten as a struct by
 value** — aarch64, ppc, alpha, spu, ia64, csky and riscv spell `struct` out,
 while `tc-xtensa.h:356` and `tc-tic6x.h:150` name typedefs of structs and
-`tc-ns32k.h:90` defines an anonymous one inline. Patch `0010`'s own commit
-message says "nine ... and the rest pointers"; that is off by one, and the
-nineteen-targets figure later in the same message is right.
+`tc-ns32k.h:90` defines an anonymous one inline. Patch `0010`'s commit message
+carries the same census; it previously said "nine ... and the rest pointers",
+which was off by one. After the patch, `TC_FIX_DATA_BASEREL` has exactly two
+sites in the tree — `tc-m68k.h` defines it and `write.c:186` tests it — so no
+target other than m68k opts in.
 
 One thing to know when reading that code: LoadSeg places each hunk
 independently, so a PC-relative reference only survives if both ends sit in the
