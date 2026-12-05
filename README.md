@@ -27,8 +27,15 @@ treat a weak undefined symbol as zero; and mark the start and end of the
 collected `.eh_frame` so the table can be registered at run time.
 
 The tenth is in gas rather than ld: it makes the amiga baserel fix data opt-in
-per target, so a target whose `tc_fix_data` is a struct — powerpc among nine —
-compiles.
+per target, so a target whose `tc_fix_data` is a struct — powerpc among ten —
+compiles. Counted from `gas/config/*.h` in that tree: **20** headers define
+`TC_FIX_TYPE`, three as a scalar (`tc-arm.h:113` `int`, `tc-m68k.h:116` `char`,
+`tc-sparc.h:141` `valueT`), seven as a pointer, and **ten as a struct by
+value** — aarch64, ppc, alpha, spu, ia64, csky and riscv spell `struct` out,
+while `tc-xtensa.h:356` and `tc-tic6x.h:150` name typedefs of structs and
+`tc-ns32k.h:90` defines an anonymous one inline. Patch `0010`'s own commit
+message says "nine ... and the rest pointers"; that is off by one, and the
+nineteen-targets figure later in the same message is right.
 
 One thing to know when reading that code: LoadSeg places each hunk
 independently, so a PC-relative reference only survives if both ends sit in the
@@ -75,10 +82,34 @@ hardware results.
 The patches must go on in sequence — `git apply` of all ten at once fails,
 since later ones touch lines earlier ones changed.
 
-The resulting `ld-new` reports:
+The resulting `ld-new` reports, from two different invocations:
 
-    supported targets: amiga a.out-amiga elf32-powerpc elf32-little elf32-big ...
-    supported emulations: amiga
+    ld-new --help   supported targets: amiga a.out-amiga elf32-powerpc
+                                       elf32-little elf32-big srec ...
+    ld-new -V       Supported emulations:
+                     amiga
+
+`-V` prints the emulations only; the target list is in `--help`.
+
+### Installing them under their own prefix
+
+The build tree names them `nm-new`, `strip-new`, `cxxfilt` and `ld/ld-new`,
+which is awkward to refer to and easy to confuse with the MorphOS SDK's
+`ppc-morphos-*` set. Install them with a prefix of their own:
+
+    make -C binutils install-exec-local "program_transform_name=s,^,ppc-warpos-,"
+    make -C ld       install-binPROGRAMS "transform=s/^ld-new/ld/;s,^,ppc-warpos-,"
+
+Two traps, both measured. **`install-binPROGRAMS` alone silently omits `nm`,
+`strip` and `c++filt`** — those are built as `nm-new`/`strip-new`/`cxxfilt` and
+renamed by a separate rule, `binutils/Makefile`'s `install-exec-local`, which
+`install-binPROGRAMS` is a prerequisite of. And **ld ignores
+`program_transform_name`**: its `Makefile` sets
+`transform = s/^ld-new$$/$(installed_linker)/;s&^&<prefix>-&` with the prefix
+hardcoded into `transform` itself, so that variable is the one to override.
+
+Each installed binary is byte-identical to the build-tree one, so this is a
+rename and not a second build.
 
 Verified end to end: a fresh clone, `git am` of the series onto stock
 `a50544a9`, then the sequence above, produces an `ld-new` that links a WarpOS
@@ -98,10 +129,13 @@ compiled `-fno-leading-underscore`, so their symbols match what the PPC side
 references. But the SDK's `ppc-morphos-ar` has no Amiga BFD backend: it stores
 the hunk members happily and then indexes none of their symbols, so `ld` never
 opens them and every symbol they define comes out undefined. Measured on
-libSDL: 425 armap entries with the SDK's `ar` against 428 with this one, the
-three missing entries being exactly the 68k symbols. With this `ar` and
-`ranlib`, `objdump -f` on the archive reports 3 "file format amiga" members
-plus 57 `elf32-powerpc`, and a client links it with a plain `-l` switch.
+the installed libSDL.a, re-measured 5 Dec 2026: **438** armap entries after the
+SDK's `ranlib` against **441** after this one, the three missing entries being
+exactly `InputHandler`, `GetMessages68k` and `Wait68k`. (An earlier revision of
+this file said 425 against 428; that was an older build of the archive, and the
+difference has always been the same three symbols.) With this `ar` and `ranlib`,
+`objdump -f` on the archive reports 3 "file format amiga" members plus **59**
+`elf32-powerpc`, 62 in total, and a client links it with a plain `-l` switch.
 
 ### The gthr patches
 
@@ -153,10 +187,20 @@ declaration guarded by it — `fileno()` among them, and it has no macro fallbac
 breakage appears one function at a time rather than as an obvious wall. The
 `gnu++` variants are unaffected.
 
-**Debug info here is stabs, not DWARF**, so strip archives with
-`strip --strip-debug` followed by `ranlib`. Executables carry no stabs — the
-linker script does not collect those sections — so for them use `ld -s`, which
-drops the `HUNK_SYMBOL` blocks.
+**Debug info here is stabs, not DWARF**, so archives are worth stripping with
+`--strip-debug` followed by `ranlib`. **Use this tree's `strip` and `ranlib`, not
+the MorphOS SDK's, and check the index afterwards.** On an archive with hunk
+members the SDK's pair does not fail — it **exits 0 and drops those members from
+the symbol index**, and the SDK's `ranlib` does it with no message at all.
+Measured on the installed libSDL.a: 441 index entries before, **438** after
+`ppc-morphos-strip --strip-debug`, the three lost being the 68k symbols; same
+result from `ppc-morphos-ranlib`. The member count still reads 62 either way, so
+**member count proves nothing** — compare the index. The damage is index-only:
+the hunk member itself comes out byte-identical, so re-running this tree's
+`ranlib` repairs an archive already spoiled that way.
+
+Executables carry no stabs — the linker script does not collect those sections —
+so for them use `ld -s`, which drops the `HUNK_SYMBOL` blocks.
 
 ## Two things a fresh install needs, both already done here
 
