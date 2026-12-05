@@ -209,16 +209,17 @@ so for them use `ld -s`, which drops the `HUNK_SYMBOL` blocks.
 **Fill the `warpup` spec's `*self_spec:`.** The hunk format cannot express a
 16-bit relocation half, so everything has to be built with `-mrelocatable` and
 `ADDR16_HA`/`ADDR16_LO` must come out at zero. The spec ships that section
-empty; both the 9.2.0 and 9.3.0 copies here now carry, at `:133-134`,
+empty; the installed 9.2.0 copy now carries, at `:133-134`,
 
     *self_spec:
     %{!mrelocatable:%{!mno-relocatable:-mrelocatable}}
 
 so every compile through `--specs=warpup` is relocatable by default. Unlike a
 flag in `CFLAGS` it cannot be discarded by a configure script — libstdc++'s
-assigns over `CXXFLAGS` — and `-mno-relocatable` still opts out.
-`warpup-spec-mrelocatable.patch` carries it; one hunk covers every version
-directory, since the copies differ only in the version string:
+`linkage.m4:359` assigns over `CXXFLAGS` — and `-mno-relocatable` still opts
+out. `warpup-spec-mrelocatable.patch` carries it; the single hunk fits any
+version directory, since such copies differ only in the version string on
+line 71:
 
     patch -p0 -d /gg/lib/gcc-lib/ppc-morphos/9.2.0 < warpup-spec-mrelocatable.patch
 

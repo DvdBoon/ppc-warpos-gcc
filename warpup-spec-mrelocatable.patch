@@ -14,13 +14,13 @@ the *asm: spec at line 2 then fires too.
 -mno-relocatable still opts out, and a file compiled with no flag at all comes
 out HA=0 LO=0.
 
-The spec ships this section empty.  The hunk below applies to the warpup spec
-in every gcc version directory -- the copies differ only in the version string
-on line 71.  Installed here in both 9.2.0 and 9.3.0 (backups
-warpup.pre-selfspec).
+The spec ships this section empty.  The hunk below fits the warpup spec in any
+gcc version directory -- such copies differ only in the version string on line
+71.  Installed here in 9.2.0, with the original kept as warpup.pre-selfspec.
+That is the only version directory with a compiler in it:
+ppc-morphos-gcc -print-file-name=warpup resolves to the 9.2.0 copy.
 
     patch -p0 -d /gg/lib/gcc-lib/ppc-morphos/9.2.0 < warpup-spec-mrelocatable.patch
-    patch -p0 -d /gg/lib/gcc-lib/ppc-morphos/9.3.0 < warpup-spec-mrelocatable.patch
 
 --- warpup
 +++ warpup
