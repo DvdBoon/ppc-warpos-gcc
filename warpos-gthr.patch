@@ -150,13 +150,16 @@ __gthread_mutex_t *.  WarpOS defines 33 functions, all __gthread_*, against the
 MorphOS file's 30 __gthr_morphos_* plus 6 test functions.
 
 
-KNOWN GAPS, NOT ADDRESSED HERE
-------------------------------
+BUILDING C++ WITH THIS PATCH
+----------------------------
 
-- A C++ program pulling more of libstdc++ fails to link because the *weak*
-  _ITM_* references are reported as hard undefined errors by the hunk linker,
-  which also prints them without their leading underscore.
-- pathconf is missing from libgloss.
+libstdc++ holds weak references that no WarpOS program can resolve and none
+needs -- the _ITM_* transactional-memory hooks and the _ZGTt* clones.  A stock
+Amiga hunk linker reports every one of them as a hard undefined symbol and fails
+the link.  binutils/0008 in this repo fixes that by retargeting a weak undefined
+symbol to the absolute section, where its value is zero, which is what
+aout_perform_reloc in the same file had always done.  Nothing in this gthr patch
+depends on that fix, but a C++ link does.
 diff -ruN a/config/gthr.m4 b/config/gthr.m4
 --- a/config/gthr.m4	2026-12-16 23:49:13.195036763 +0100
 +++ b/config/gthr.m4	2026-12-16 23:49:13.266383825 +0100

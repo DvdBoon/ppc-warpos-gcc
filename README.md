@@ -52,27 +52,39 @@ tree built from published sources alone — `gcc-9.2.0.tar.xz` plus
 The WarpOS files are a different implementation, not a thinner one: they define
 `__gthread_*` directly, where the MorphOS originals go through a
 `__gthr_morphos_*` indirection layer and also carry a `dprintf` debug layer and
-an embedded `#if TESTME` self-test. Code lines 664 against 1660. Only 245 of the
-`.c`'s lines and 116 of the `.h`'s survive as context, which is why the diff is
-larger than the files it produces.
+an embedded `#if TESTME` self-test. Code lines 664 against 1660. The two share
+so little that the patch does not try to diff them line by line: it empties the
+MorphOS files and writes the WarpOS ones whole, which is why it is larger than
+the files it produces.
 
 The patch also carries **`gthr-amigaos-asserts.h`**, which `gthr-warpos.c:78`
 includes and `gcc-9-morphos.diff` does not provide — without it the build fails
 on a missing header.
 
-The four defects, in `libgcc/config/rs6000/gthr-warpos.c` and `.h`:
+**These four are fixed by this patch, not open against it.** They are what the
+upstream WarpOS files did wrong; the shipped `gthr-warpos.c` and `.h` carry the
+repairs, and all four were verified on real hardware on 29 November 2026.
 
 1. `__gthread_mutex_timedlock`, `__gthread_recursive_mutex_timedlock` and
-   `__gthread_cond_wait_recursive` are declared and never defined.
-2. `__gthread_mutex_trylock` does not increment the counter that
-   `__gthread_mutex_unlock` always decrements.
-3. The timed functions treat libstdc++'s absolute deadline as a relative
-   interval, `__gthread_cond_timedwait` included.
-4. `__gthread_entry` runs the thread-specific destructor loop without checking
-   that `keystore` exists.
+   `__gthread_cond_wait_recursive` were declared and never defined, so a C++
+   program using `std::timed_mutex` or `std::recursive_timed_mutex` failed to
+   link. Now defined, at `gthr-warpos.c:518` and below.
+2. `__gthread_mutex_trylock` did not increment the counter that
+   `__gthread_mutex_unlock` always decrements. `acquired` is a `uint8_t`, so one
+   trylock+unlock left it at 255 and the mutex became permanently unlockable.
+   Now increments, at `:417`.
+3. The timed functions treated libstdc++'s absolute deadline as a relative
+   interval, `__gthread_cond_timedwait` included. Now go through a
+   `__gthread_wait_usec()` helper that subtracts `gettimeofday` from the
+   deadline; a related drift, where the poll loop subtracted its intended sleep
+   rather than the time actually spent, is fixed with it.
+4. `__gthread_entry` ran the thread-specific destructor loop without checking
+   that `keystore` exists — address 0 whenever the program created no TLS key,
+   measured as a Data Storage exception with DAR 0000002C. Now guarded, at
+   `:641`.
 
-The patch header carries the diagnosis, the file and line references and the
-hardware results.
+Nothing is known open against the gthr layer. The patch header carries the full
+diagnosis, the file and line references and the hardware results.
 
 **Not here.** newlib, libgloss and the C library builds live in
 [DvdBoon/Newlib_WarpOS](https://github.com/DvdBoon/Newlib_WarpOS), which has
