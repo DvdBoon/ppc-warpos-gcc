@@ -43,16 +43,24 @@ One thing to know when reading that code: LoadSeg places each hunk
 independently, so a PC-relative reference only survives if both ends sit in the
 same hunk.
 
-**`warpos-gthr-rename.patch` — gthr-morphos.\* becomes gthr-warpos.\*.** The two
-files have always been the **WarpOS** implementation, not the MorphOS one; they
-define `__gthread_*` directly while the MorphOS originals go through a
-`__gthr_morphos_*` indirection layer. Only the name was inherited, and a search
-for "morphos" across both files found exactly one occurrence — the `#include` on
-line 8. Apply this one first; its header gives the three `mv` commands a unified
-diff cannot express.
+**`warpos-gthr.patch` — the WarpOS gcc-threads layer, renamed and fixed.** This
+replaces the MorphOS gcc-threads files with the WarpOS ones and fixes four
+defects in them. It is cut against the **MorphOS original**, so it applies to a
+tree built from published sources alone — `gcc-9.2.0.tar.xz` plus
+`gcc-9-morphos.diff`, both from the MorphOS SDK source archive.
 
-**`warpos-gthr-fixes.patch` — four defects in gcc-threads.** In
-`libgcc/config/rs6000/gthr-warpos.c` and `.h`:
+The WarpOS files are a different implementation, not a thinner one: they define
+`__gthread_*` directly, where the MorphOS originals go through a
+`__gthr_morphos_*` indirection layer and also carry a `dprintf` debug layer and
+an embedded `#if TESTME` self-test. Code lines 664 against 1660. Only 245 of the
+`.c`'s lines and 116 of the `.h`'s survive as context, which is why the diff is
+larger than the files it produces.
+
+The patch also carries **`gthr-amigaos-asserts.h`**, which `gthr-warpos.c:78`
+includes and `gcc-9-morphos.diff` does not provide — without it the build fails
+on a missing header.
+
+The four defects, in `libgcc/config/rs6000/gthr-warpos.c` and `.h`:
 
 1. `__gthread_mutex_timedlock`, `__gthread_recursive_mutex_timedlock` and
    `__gthread_cond_wait_recursive` are declared and never defined.
@@ -139,27 +147,40 @@ difference has always been the same three symbols.) With this `ar` and `ranlib`,
 `objdump -f` on the archive reports 3 "file format amiga" members plus **59**
 `elf32-powerpc`, 62 in total, and a client links it with a plain `-l` switch.
 
-### The gthr patches
+### The gthr patch
 
-From the top of a patched gcc-9.2.0 tree, rename first, then fix:
+Prepare the base exactly as the MorphOS SDK does, then apply:
 
-    cd libgcc/config/rs6000
-    mv gthr-morphos.c gthr-warpos.c
-    mv gthr-morphos.h gthr-warpos.h
-    mv t-gthr-morphos t-gthr-warpos
-    cd -
-    patch -p1 < warpos-gthr-rename.patch
-    patch -p1 < warpos-gthr-fixes.patch
+    tar xf gcc-9.2.0.tar.xz
+    cd gcc-9.2.0
+    patch -p1 < ../gcc-9-morphos.diff
+    patch -p1 -E < ../warpos-gthr.patch
 
-Verified on the pristine tree from `gcc9.tar.gz`: the rename patch touches 6
-files, the fixes patch 2, and all seven resulting files come out
-**byte-identical** to the working tree they were generated from, with no
-`.orig` or `.rej` left behind.
+Both inputs for the base ship in the MorphOS SDK source archive
+(`sdk-source-*.tar.xz`, directory `gcc9/`). After that first patch the two files
+the second one replaces are:
 
-Keep the MorphOS originals beside them under some suffix before editing —
-here `gthr-morphos.c.mos-backup` and `gthr-morphos.h.mos-backup`. A comparison
-run against a name that does not exist greps two empty files and reports
-"nothing missing", which is worse than no comparison at all.
+    libgcc/config/rs6000/gthr-morphos.c   62007 b
+        sha256 ff5d833bb219bed2971bce1df9a58412412536522c583e14760701d60b8e2de4
+    libgcc/config/rs6000/gthr-morphos.h   10848 b
+        sha256 c0a596f1ea24a249172d9eab88d23f298d26c4d5779aba2d7596171956ee9644
+
+**`-E` is required.** A unified diff cannot express a rename, so the three
+MorphOS files are emptied and the WarpOS ones created; `-E` makes `patch` remove
+the emptied files instead of leaving them at zero bytes.
+
+Verified by applying it to a clean copy of that base: `patch` exit 0, no fuzz,
+no `.orig` or `.rej`, the three MorphOS files gone, and all four produced files
+**byte-identical** to the tree they were generated from —
+
+    gthr-warpos.c            25157 b  80aac425a630cec7…320d02
+    gthr-warpos.h             8158 b  d4c87899d418991d…f4a07
+    t-gthr-warpos               47 b  7317ea246f534d66…3192ab
+    gthr-amigaos-asserts.h     730 b  07a27a9e8f6a4df1…837456
+
+Keep the MorphOS originals beside them under some suffix before editing. A
+comparison run against a name that does not exist greps two empty files and
+reports "nothing missing", which is worse than no comparison at all.
 
 **After any rename, delete the build directory's `gthr-default.h`.** libgcc's
 rule is `gthr-default.h: $(srcdir)/$(thread_header)` with `-$(LN_S) $< $@`, and
