@@ -5,8 +5,8 @@ toolchain.
 
 ## What it is for
 
-**`binutils/` — the hunk linker, plus one gas fix.** The gcc side alone does
-not produce an AmigaOS executable. These ten patches add a `powerpc-amigaos`
+**`binutils/` — the hunk linker, plus two gas fixes.** The gcc side alone does
+not produce an AmigaOS executable. These eleven patches add a `powerpc-amigaos`
 target to BFD and ld, so GNU ld writes a hunk executable carrying its own
 load-time relocations directly from gcc's ELF32 PowerPC objects — no
 `elf2exe2`, no `elf2exe3`.
@@ -26,9 +26,9 @@ relocations naming a comdat member the ELF reader discarded as a duplicate;
 treat a weak undefined symbol as zero; and mark the start and end of the
 collected `.eh_frame` so the table can be registered at run time.
 
-The tenth is in gas rather than ld: it makes the amiga baserel fix data opt-in
-per target, so a target whose `tc_fix_data` is a struct — powerpc among ten —
-compiles. Counted from `gas/config/*.h` in that tree: **20** headers define
+The last two are in gas rather than ld. The tenth makes the amiga baserel fix
+data opt-in per target, so a target whose `tc_fix_data` is a struct — powerpc
+among ten — compiles. Counted from `gas/config/*.h` in that tree: **20** headers define
 `TC_FIX_TYPE`, three as a scalar (`tc-arm.h:113` `int`, `tc-m68k.h:116` `char`,
 `tc-sparc.h:141` `valueT`), seven as a pointer, and **ten as a struct by
 value** — aarch64, ppc, alpha, spu, ia64, csky and riscv spell `struct` out,
@@ -38,6 +38,28 @@ carries the same census; it previously said "nine ... and the rest pointers",
 which was off by one. After the patch, `TC_FIX_DATA_BASEREL` has exactly two
 sites in the tree — `tc-m68k.h` defines it and `write.c:186` tests it — so no
 target other than m68k opts in.
+
+**The eleventh restores `.align` to log2.** bebbo's `c109b0dd` changed
+`gas/read.c`'s pseudo-op table from upstream's `{"align", s_align_ptwo, 0}` to
+`{"align", s_align_bytes, 0}`, making the operand a byte count for every target
+in the tree. gcc emits the ELF convention, so a compile dies on the `.align 3`
+it writes for `.rodata.cst8` — `Error: alignment not a power of 2`, which 3
+indeed is not when read as bytes. Worse than the visible error, every value that
+*does* assemble comes out silently under-aligned. Measured as the resulting
+section alignment from identical input, before the patch:
+
+    .align   this gas    stock ppc-morphos as 2.33.1
+      2          2                 4
+      3        FAIL                8
+      4          4                16
+      8          8               256
+
+gcc's `.align 2` for `.text` means 4-byte alignment and was getting 2, on a
+target whose instructions must sit on 4. After the patch all four agree with the
+stock assembler. Reverted globally rather than per target because this tree is
+configured `--target=powerpc-amigaos` only, so no m68k assembler is built from it
+and whatever the byte semantics were wanted for there is unaffected. `.balign`
+keeps byte semantics and `.p2align` keeps log2; neither is touched.
 
 One thing to know when reading that code: LoadSeg places each hunk
 independently, so a PC-relative reference only survives if both ends sit in the

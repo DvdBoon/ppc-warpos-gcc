@@ -1,0 +1,60 @@
+From d7f43392dfa37b982b232b7becaafcf00f688ad8 Mon Sep 17 00:00:00 2001
+From: Dennis van der Boon <dennisvdboon@gmail.com>
+Date: Thu, 17 Dec 2026 00:46:15 +0100
+Subject: [PATCH] gas: .align is log2 again, as upstream and the PowerPC ELF
+ ABI have it
+
+bebbo's c109b0dd ("programs link and can be debugged using dwarf2") changed
+gas/read.c's pseudo-op table from
+
+    {"align", s_align_ptwo, 0},      upstream, 554778f1
+to
+    {"align", s_align_bytes, 0},
+
+which makes .align's operand a byte count for every target in the tree.  gcc
+emits the ELF convention, log2, so a ppc-warpos compile dies on the .align 3 it
+writes for .rodata.cst8:
+
+    Error: alignment not a power of 2
+
+and 3 is indeed not a power of two read as bytes.  Worse than the visible error,
+every value that DOES assemble is silently under-aligned.  Measured as the
+resulting section alignment from identical input, before this change:
+
+    .align   this gas    stock ppc-morphos as 2.33.1
+      2          2                 4
+      3        FAIL                8
+      4          4                16
+      8          8               256
+
+So gcc's .align 2 for .text, meaning 4-byte alignment, was getting 2 -- on a
+target whose instructions must sit on 4.  After this change all four agree with
+the stock assembler: 4, 8, 16, 256.
+
+Reverted globally rather than made per-target because this tree is configured
+--target=powerpc-amigaos only ("This assembler was configured for a target of
+`powerpc-amigaos'"), so no m68k assembler is built from it and whatever bebbo
+wanted byte semantics for on the m68k side is unaffected here.  .balign keeps
+byte semantics and .p2align keeps log2, both untouched.
+
+Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+---
+ gas/read.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/gas/read.c b/gas/read.c
+index 2f221ce9..92b27f45 100644
+--- a/gas/read.c
++++ b/gas/read.c
+@@ -334,7 +334,7 @@ static htab_t po_hash;
+ 
+ static const pseudo_typeS potable[] = {
+   {"abort", s_abort, 0},
+-  {"align", s_align_bytes, 0},
++  {"align", s_align_ptwo, 0},
+   {"altmacro", s_altmacro, 1},
+   {"ascii", stringer, 8+0},
+   {"asciz", stringer, 8+1},
+-- 
+2.43.0
+
