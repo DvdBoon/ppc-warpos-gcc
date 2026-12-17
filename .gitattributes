@@ -4,3 +4,7 @@
 
 # Keep the prose LF too, so diffs stay clean across platforms.
 *.md text eol=lf
+
+# Makefiles need LF.  A recipe line ending CRLF reaches the shell with a stray
+# carriage return, and the error it produces names the wrong thing.
+Makefile* text eol=lf

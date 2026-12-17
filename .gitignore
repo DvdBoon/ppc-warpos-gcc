@@ -1,0 +1,3 @@
+# build output from Makefile.targetlibs: staged archives, their stripped copies
+# and the readelf dumps the relocation gate reads
+obj-targetlibs/

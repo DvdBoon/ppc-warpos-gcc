@@ -1,0 +1,214 @@
+# ============================================================================
+#  Makefile.targetlibs -- builds, checks and installs gcc's own target runtime
+#  libraries for WarpOS: libgccwos.a, libstdc++.a and libsupc++.a.
+#
+#  NOTHING IS CONFIGURED HERE.  All three are subdirectories of a gcc build
+#  tree that the TOP-LEVEL configure already set up; running
+#  libstdc++-v3/configure by hand is the old (pre-17 Dec 2026) route and is no
+#  longer how these are built.  Measured from the tree's own config.status, the
+#  libstdc++-v3 subdir receives every one of its options from the top level,
+#  including CC and CXX pointing at the in-tree ./gcc/xgcc.  So this file takes
+#  a configured tree in $(GB), exactly as Makefile.libc takes $(NB).
+#
+#  The top-level line that tree was configured with:
+#
+#    ../gcc-9.2.0/configure --target=ppc-warpos --disable-multilib \
+#      --disable-shared --with-plugin-ld=no --prefix=/gg --with-sysroot=/gg \
+#      --libexecdir=/gg/lib --oldincludedir=/gg/include \
+#      --program-prefix=ppc-warpos- --enable-threads=warpos \
+#      --disable-bootstrap --with-pkgversion=GCC/WarpOS \
+#      --enable-version-specific-runtime-libs --enable-languages=c,c++,lto
+#
+#  NO -mrelocatable APPEARS ANYWHERE.  The subdir's CXXFLAGS are plain
+#  "-g -O2"; relocatability comes from DRIVER_SELF_SPECS in the patched driver
+#  (warpos-target.patch), which is why every object still measures
+#  ADDR16_HA 0 / ADDR16_LO 0.  Do not add the flag back by hand -- crtstuff
+#  cannot be built with it, which is why extra_parts is empty.
+#
+#  THE -g IS WHY THE ARCHIVES ARE HUGE BEFORE STRIPPING: libstdc++.a is
+#  35473468 b in the tree and 4454208 b installed.  The debug info is stabs,
+#  not DWARF; strip --strip-debug + ranlib is a required step, not an
+#  optimisation.
+#
+#  PATH TRAP: when building gcc itself, APPEND /gg/bin to PATH, never prepend
+#  it.  gcc builds x86_64 helper programs with the host g++, which then finds
+#  the PowerPC `as` from /gg/bin and dies with "unrecognized option '--64'".
+#  This file does not rely on PATH at all -- it spells the tools out through
+#  $(TOOLDIR) -- but the configure and `make all-gcc` that precede it do.
+#
+#  WHY install DOES NOT DEPEND ON verify.  Makefile.libc wires install to a
+#  verify that compares against the installed archive, so install can only run
+#  when the build already matches what is installed -- it had to be bypassed on
+#  17 Dec 2026 to replace a known-bad archive.  Here the gates that must hold
+#  unconditionally (relocatable, right compiler, index preserved) live in
+#  `stage`, and `verify` is a separate report against whatever is installed now.
+# ============================================================================
+
+GB         ?= /home/dennis/gthr-patchgen/wos/build
+TOOLDIR    ?= /gg/bin
+PREFIX     ?= /gg/ppc-warpos/lib
+OBJDIR     ?= obj-targetlibs
+JOBS       ?= 4
+
+AR         := $(TOOLDIR)/ppc-warpos-ar
+RANLIB     := $(TOOLDIR)/ppc-warpos-ranlib
+STRIP      := $(TOOLDIR)/ppc-warpos-strip
+NM         := $(TOOLDIR)/ppc-warpos-nm
+READELF    := $(TOOLDIR)/ppc-warpos-readelf
+
+LIBS       := libgccwos.a libstdc++.a libsupc++.a
+STAGED     := $(addprefix $(OBJDIR)/,$(LIBS))
+
+# where each one is built in the tree.  libgcc keeps its upstream name there
+# and is installed as libgccwos.a.
+SRC_libgccwos.a := $(GB)/ppc-warpos/libgcc/libgcc.a
+SRC_libstdcxx   := $(GB)/ppc-warpos/libstdc++-v3/src/.libs/libstdc++.a
+SRC_libsupcxx   := $(GB)/ppc-warpos/libstdc++-v3/libsupc++/.libs/libsupc++.a
+
+.PHONY: all check-tree build stage verify install clean show
+
+all: stage
+
+# --------------------------------------------------------------------------
+#  The tree must be the WarpOS one.  config.status carries the options the
+#  tree was actually configured with, so this asks the tree rather than
+#  trusting the path in $(GB).
+# --------------------------------------------------------------------------
+check-tree:
+	@[ -f $(GB)/config.status ] || \
+	  { echo "no $(GB)/config.status -- $(GB) is not a configured gcc tree"; exit 1; }
+	@opts=$$(grep -m1 '^ac_cs_config=' $(GB)/config.status); \
+	 t=$$(echo "$$opts" | grep -c -- "--target=ppc-warpos"); \
+	 p=$$(echo "$$opts" | grep -c -- "--with-pkgversion=GCC/WarpOS"); \
+	 m=$$(echo "$$opts" | grep -ci -- "morphos"); \
+	 echo "tree $(GB): target=ppc-warpos $$t, pkgversion=GCC/WarpOS $$p, morphos $$m"; \
+	 [ "$$t" = 1 ] || { echo "not configured --target=ppc-warpos -- refusing"; exit 1; }; \
+	 [ "$$p" = 1 ] || { echo "not configured --with-pkgversion=GCC/WarpOS -- refusing"; exit 1; }; \
+	 [ "$$m" = 0 ] || { echo "the configure line still mentions morphos -- refusing"; exit 1; }
+
+build: check-tree
+	$(MAKE) -C $(GB) all-target-libgcc all-target-libstdc++-v3 -j$(JOBS)
+
+$(OBJDIR):
+	@mkdir -p $@
+
+# which source archive and which name each staged file comes from
+$(OBJDIR)/libgccwos.a: SRCA := $(SRC_libgccwos.a)
+$(OBJDIR)/libgccwos.a: LIBN := libgccwos.a
+$(OBJDIR)/libstdc++.a: SRCA := $(SRC_libstdcxx)
+$(OBJDIR)/libstdc++.a: LIBN := libstdc++.a
+$(OBJDIR)/libsupc++.a: SRCA := $(SRC_libsupcxx)
+$(OBJDIR)/libsupc++.a: LIBN := libsupc++.a
+
+# and each staged copy depends on the archive it came from, so a rebuild in
+# the tree is not silently ignored by a second `stage`
+$(OBJDIR)/libgccwos.a: $(SRC_libgccwos.a)
+$(OBJDIR)/libstdc++.a: $(SRC_libstdcxx)
+$(OBJDIR)/libsupc++.a: $(SRC_libsupcxx)
+
+# --------------------------------------------------------------------------
+#  Copy each archive out of the tree, strip the stabs, re-index, and refuse
+#  unless it is relocatable, built by this compiler, and still carries the same
+#  member and index counts it had before stripping.  An archive can look intact
+#  with a member missing from its INDEX, so the index is counted, not assumed.
+# --------------------------------------------------------------------------
+$(STAGED): | $(OBJDIR)
+	@[ -f "$(SRCA)" ] || { echo "$(LIBN): no $(SRCA) -- run 'make -f Makefile.targetlibs build' first"; exit 1; }
+	@cp "$(SRCA)" $@
+	@pre_m=$$($(AR) t $@ | wc -l); \
+	 pre_i=$$($(NM) -s $@ | awk '/^Archive index:/{f=1;next} /^$$/{f=0} f' | wc -l); \
+	 $(STRIP) --strip-debug $@ || { echo "$(LIBN): strip failed"; exit 1; }; \
+	 $(RANLIB) $@ || { echo "$(LIBN): ranlib failed"; exit 1; }; \
+	 post_m=$$($(AR) t $@ | wc -l); \
+	 post_i=$$($(NM) -s $@ | awk '/^Archive index:/{f=1;next} /^$$/{f=0} f' | wc -l); \
+	 echo "$(LIBN): $$(stat -c%s "$(SRCA)") -> $$(stat -c%s $@) b, members $$pre_m -> $$post_m, index $$pre_i -> $$post_i"; \
+	 [ "$$pre_m" = "$$post_m" ] || { echo "$(LIBN): strip changed the member count -- refusing"; exit 1; }; \
+	 [ "$$pre_i" = "$$post_i" ] || { echo "$(LIBN): strip changed the index -- refusing"; exit 1; }; \
+	 [ "$$post_i" -gt 0 ] || { echo "$(LIBN): empty index -- refusing"; exit 1; }
+	@$(READELF) -r $@ > $@.rel || { echo "$(LIBN): readelf -r failed -- refusing"; exit 1; }
+	@ha=$$(grep -c R_PPC_ADDR16_HA $@.rel); \
+	 lo=$$(grep -c R_PPC_ADDR16_LO $@.rel); \
+	 a32=$$(grep -c R_PPC_ADDR32 $@.rel); \
+	 mos=$$(strings $@ | grep -c "GCC/MorphOS"); \
+	 wos=$$(strings $@ | grep -c "GCC/WarpOS"); \
+	 echo "$(LIBN): HA=$$ha LO=$$lo (control ADDR32=$$a32), GCC/WarpOS $$wos, GCC/MorphOS $$mos"; \
+	 [ "$$a32" -gt 0 ] || { echo "$(LIBN): ADDR32 is 0 too -- the reloc scan read nothing, refusing"; exit 1; }; \
+	 [ "$$ha" = 0 ] && [ "$$lo" = 0 ] || { echo "$(LIBN): NOT RELOCATABLE -- refusing"; exit 1; }; \
+	 [ "$$mos" = 0 ] || { echo "$(LIBN): $$mos objects carry GCC/MorphOS -- refusing"; exit 1; }; \
+	 [ "$$wos" -gt 0 ] || { echo "$(LIBN): no GCC/WarpOS .comment -- refusing"; exit 1; }
+
+stage: check-tree $(STAGED)
+	@echo "staged $$(ls -1 $(OBJDIR)/*.a | wc -l) of 3 archives in $(OBJDIR)"
+
+# --------------------------------------------------------------------------
+#  verify: a report against what is installed right now.  Byte-identity of the
+#  ARCHIVE is not expected -- `ar` writes a decimal mtime into every member
+#  header, so re-archiving identical objects differs by ~6 digits per member at
+#  an identical size (measured 17 Dec 2026: 1103 differing bytes across
+#  libstdc++.a's 183 headers, with all 183 members extracting identical).
+#  Member names, member bytes and global symbol sets are the real comparison.
+# --------------------------------------------------------------------------
+verify: stage
+	@for l in $(LIBS); do \
+	   inst=$(PREFIX)/$$l; new=$(CURDIR)/$(OBJDIR)/$$l; \
+	   if [ ! -f "$$inst" ]; then echo "  $$l: NOT INSTALLED, nothing to compare"; continue; fi; \
+	   tmp=$$(mktemp -d); mkdir -p $$tmp/i $$tmp/n; \
+	   ( cd $$tmp/i && $(AR) x "$$inst" ) || { echo "  $$l: ar x failed on $$inst"; exit 1; }; \
+	   ( cd $$tmp/n && $(AR) x "$$new" )  || { echo "  $$l: ar x failed on $$new"; exit 1; }; \
+	   [ "$$(ls -1 $$tmp/n | wc -l)" -gt 0 ] || { echo "  $$l: extracted nothing from the build -- refusing"; exit 1; }; \
+	   [ "$$(ls -1 $$tmp/i | wc -l)" -gt 0 ] || { echo "  $$l: extracted nothing from the install -- refusing"; exit 1; }; \
+	   same=0; diff=0; onlyn=0; onlyi=0; \
+	   for f in "$$tmp"/n/*.o; do b=$$(basename "$$f"); \
+	     if [ -f "$$tmp/i/$$b" ]; then \
+	       if cmp -s "$$f" "$$tmp/i/$$b"; then same=$$((same+1)); \
+	       else diff=$$((diff+1)); echo "    DIFFERS $$b"; fi; \
+	     else onlyn=$$((onlyn+1)); echo "    ONLY-IN-BUILD $$b"; fi; done; \
+	   for f in "$$tmp"/i/*.o; do b=$$(basename "$$f"); \
+	     [ -f "$$tmp/n/$$b" ] || { onlyi=$$((onlyi+1)); echo "    ONLY-INSTALLED $$b"; }; done; \
+	   $(NM) -g --defined-only "$$new"  2> $$tmp/n.err | awk '$$2 ~ /^[A-TV-Z]$$/ {print $$3}' | sort -u > $$tmp/n.sym; \
+	   $(NM) -g --defined-only "$$inst" 2> $$tmp/i.err | awk '$$2 ~ /^[A-TV-Z]$$/ {print $$3}' | sort -u > $$tmp/i.sym; \
+	   echo "  $$l: members identical $$same, differ $$diff, only-build $$onlyn, only-installed $$onlyi"; \
+	   echo "      globals $$(wc -l < $$tmp/n.sym) vs $$(wc -l < $$tmp/i.sym), differing $$(comm -3 $$tmp/n.sym $$tmp/i.sym | wc -l), nm stderr $$(wc -l < $$tmp/n.err)/$$(wc -l < $$tmp/i.err) lines"; \
+	   rm -rf $$tmp; \
+	 done
+
+# --------------------------------------------------------------------------
+#  install: each archive is backed up first, and the backup is compared with
+#  what it came from before anything is overwritten.
+# --------------------------------------------------------------------------
+install: stage
+	@stamp=$$(date +%Y%m%d-%H%M%S); \
+	 for l in $(LIBS); do \
+	   new=$(OBJDIR)/$$l; dst=$(PREFIX)/$$l; \
+	   if [ -f "$$dst" ]; then \
+	     cp -p "$$dst" "$$dst.pre-$$stamp"; \
+	     cmp -s "$$dst" "$$dst.pre-$$stamp" || { echo "  $$l: backup differs from the original -- refusing"; exit 1; }; \
+	     echo "  $$l: backed up to $$dst.pre-$$stamp ($$(stat -c%s $$dst.pre-$$stamp) b)"; \
+	   else \
+	     echo "  $$l: nothing installed yet, no backup made"; \
+	   fi; \
+	   cp "$$new" "$$dst" || exit 1; \
+	   $(RANLIB) "$$dst" || exit 1; \
+	   m=$$($(AR) t "$$dst" | wc -l); \
+	   i=$$($(NM) -s "$$dst" | awk '/^Archive index:/{f=1;next} /^$$/{f=0} f' | wc -l); \
+	   echo "  $$l: installed $$(stat -c%s $$dst) b, $$m members, index $$i"; \
+	   [ "$$m" -gt 0 ] || { echo "  $$l: installed archive has no members"; exit 1; }; \
+	   [ "$$i" -gt 0 ] || { echo "  $$l: installed archive has no index"; exit 1; }; \
+	 done
+
+show:
+	@echo "gcc build tree : $(GB)"
+	@echo "tools          : $(TOOLDIR)/ppc-warpos-*"
+	@echo "install prefix : $(PREFIX)"
+	@printf '  %-14s tree %12s   installed %12s\n' libgccwos.a \
+	  "$$(stat -c%s $(SRC_libgccwos.a) 2>/dev/null || echo absent)" \
+	  "$$(stat -c%s $(PREFIX)/libgccwos.a 2>/dev/null || echo absent)"
+	@printf '  %-14s tree %12s   installed %12s\n' libstdc++.a \
+	  "$$(stat -c%s $(SRC_libstdcxx) 2>/dev/null || echo absent)" \
+	  "$$(stat -c%s $(PREFIX)/libstdc++.a 2>/dev/null || echo absent)"
+	@printf '  %-14s tree %12s   installed %12s\n' libsupc++.a \
+	  "$$(stat -c%s $(SRC_libsupcxx) 2>/dev/null || echo absent)" \
+	  "$$(stat -c%s $(PREFIX)/libsupc++.a 2>/dev/null || echo absent)"
+
+clean:
+	rm -rf $(OBJDIR)

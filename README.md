@@ -23,6 +23,7 @@ newlib, libgloss and the C library live in
 | `warpos-gthr.patch` | replaces the MorphOS gcc-threads layer with the WarpOS one and fixes four defects in it |
 | `warpos-target.patch` | adds the `ppc-warpos` gcc target and the built-in specs that make the spec file unnecessary |
 | `warpup-spec-mrelocatable.patch` | for an existing `ppc-morphos` install only — fills the `warpup` spec's empty `*self_spec:` so compiles are `-mrelocatable` by default. Not needed once you build `ppc-warpos-gcc`. |
+| `Makefile.targetlibs` | builds, checks and installs the target runtime libraries (`libgccwos.a`, `libstdc++.a`, `libsupc++.a`) from a configured tree — see [3. the target libraries](#3-the-target-libraries) |
 
 ## Build
 
@@ -77,7 +78,7 @@ Then configure, with the patched binutils on `PATH`:
       --prefix=/gg --with-sysroot=/gg \
       --libexecdir=/gg/lib --oldincludedir=/gg/include \
       --program-prefix=ppc-warpos- \
-      --enable-languages=c,c++ --enable-threads=warpos \
+      --enable-languages=c,c++,lto --enable-threads=warpos \
       --disable-multilib --disable-shared --disable-bootstrap \
       --with-plugin-ld=no --enable-version-specific-runtime-libs \
       --with-pkgversion=GCC/WarpOS
@@ -87,6 +88,39 @@ Then configure, with the patched binutils on `PATH`:
 gmp, mpfr and mpc come from the **host**: they are linked into `cc1`, which runs
 on your PC. The `libgmp.a` shipped in the SDK's `gcc9/libs/` is 32-bit PowerPC —
 for building gcc *on* MorphOS — and is not usable here.
+
+### 3. the target libraries
+
+`make all-gcc` builds the compiler only. `libgccwos.a`, `libstdc++.a` and
+`libsupc++.a` are target runtime libraries built from the same tree, and
+`Makefile.targetlibs` here drives them:
+
+    make -f Makefile.targetlibs build GB=<your build directory>
+    make -f Makefile.targetlibs stage
+    make -f Makefile.targetlibs verify      # report against what is installed
+    make -f Makefile.targetlibs install
+
+Nothing is configured there — the top-level configure above already set these
+subdirectories up, and the libstdc++-v3 subdir takes every one of its options
+from it, including `CC`/`CXX` pointing at the in-tree `./gcc/xgcc`. Its
+`CXXFLAGS` are plain `-g -O2`: **no `-mrelocatable` anywhere**, because
+`DRIVER_SELF_SPECS` in the patched driver supplies it, which is why every object
+still measures `ADDR16_HA` 0 / `ADDR16_LO` 0.
+
+`stage` strips the stabs — `libstdc++.a` is 35473468 b in the tree and 4454208 b
+after — re-indexes, and refuses unless the archive is relocatable (with a
+non-zero `ADDR32` control, so a reloc scan that read nothing cannot pass as
+clean), carries no `GCC/MorphOS` `.comment`, and still has the member and index
+counts it had before stripping. `check-tree` reads the tree's own
+`config.status`, so pointing `GB` at a MorphOS-era tree is refused rather than
+quietly built from.
+
+`install` deliberately does **not** depend on `verify`: a verify that compares
+against the installed archive can only pass when the build already matches it,
+which makes replacing a known-bad archive impossible without a bypass.
+
+Measured 17 Dec 2026 against the installed set — 152, 183 and 64 members, all
+byte-identical, with 301, 6551 and 444 global symbols and no differences.
 
 ## Install
 
