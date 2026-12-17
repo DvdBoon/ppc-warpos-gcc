@@ -37,6 +37,16 @@ The target itself:
                                powerpc-*-morphos* stanza removed
     gcc/config.host            p*pc-*-warpos* -> prefix and local_prefix /gg
     libgcc/config.host         a powerpc-*-warpos* stanza
+    libstdc++-v3/crossconfig.m4  *-warpos*), with the same four GLIBCXX_CHECK_*
+                               macros the morphos case ran
+    libstdc++-v3/configure      the generated counterpart, plus libtool's
+                               amigaos*|warpos* max_cmd_len case
+
+Without the crossconfig entry, make all-target-libstdc++-v3 stops at its own
+configure with "No support for this host/target combination." -- ppc-warpos
+reaches the catch-all at crossconfig.m4:310.  libstdc++-v3/configure.host needs
+nothing: it never mentioned morphos either, so both targets take its generic
+defaults.
 
 Renamed, so nothing in the target's own files carries the other OS's name:
 
@@ -138,16 +148,45 @@ libgcc/config.host's tmake_file pulls rs6000/t-crtstuff, while
 gcc/config/rs6000/t-warpos is in gcc's own tmake_file and has no effect on it.
 
 
-WHAT IS DELIBERATELY NOT RENAMED
+THE C IDENTIFIERS ARE RENAMED TOO
 --------------------------------
 
-The C identifiers inside warpos.c, warpos-protos.h and warpos.h keep their
-morphos_ names: morphos_legitimize_baserel_address, morphos_baserel_operand,
-morphos_handle_saveds_attribute, morphos_check_pch_target_flags,
-SYMBOL_REF_MORPHOS_BASEREL_P, GCC_MORPHOS_PROTOS_H, morphos_mclib_name,
-TARGET_USES_MORPHOS_OPT.  They are internal to the compiler binary and emit
-nothing: warpos.c contains no string literal with that name in it, so none of it
-reaches an object file or any compiler output.
+An earlier version of this patch kept the morphos_ names inside warpos.c,
+warpos-protos.h and warpos.h, on the reasoning that they are internal to the
+compiler and emit nothing because warpos.c holds no string literal containing
+them.  That reasoning was wrong.  A symbol name is not a string literal, and an
+unstripped binary keeps it:
+
+    cc1      morphos 28  (14 distinct forms)
+    cc1plus  morphos 28
+    lto1     morphos 28
+
+both plain and C++-mangled -- morphos_baserel_operand alongside
+_Z23morphos_baserel_operandP7rtx_def.  The driver binary showed only
+morphos_mclib_name, because the driver is gcc.c and the rs6000 backend is
+compiled into cc1/cc1plus/lto1.
+
+So all of them are renamed: warpos_legitimize_baserel_address,
+warpos_legitimize_baserel_address_in_place, warpos_baserel_operand,
+warpos_baserel_referenced_p, warpos_baserel_symbol_ref_1,
+warpos_use_anchors_for_symbol_p, warpos_not_baserel_tree_p,
+warpos_handle_saveds_attribute, warpos_check_pch_target_flags,
+warpos_mclib_name, SYMBOL_FLAG_WARPOS_BASEREL, SYMBOL_REF_WARPOS_BASEREL_P,
+GCC_WARPOS_PROTOS_H, TARGET_USES_WARPOS_OPT.
+
+That reaches three files beyond the target's own, because they call into it:
+
+    gcc/config/rs6000/rs6000.c   14 references -- baserel address legitimation,
+                                 cannot_force_const_mem, TARGET_USES_*_OPT
+    gcc/config/rs6000/rs6000.md  the pattern predicate at :10144
+    gcc/gcov-io.h                :182, where this port switches GCOV_LOCKED off
+                                 through the macro
+
+and gcc/common/config/rs6000/rs6000-common.c, which defines warpos_mclib_name
+and assigns it from -mclib=.
+
+Rebuilt, all three binaries report morphos 0, and each of the seven renamed
+functions is present in the installed cc1 once plain and once mangled.
 
 
 TWO HEADERS OUTSIDE THIS PATCH NEED THE SAME GUARD
@@ -200,14 +239,28 @@ so the patched binutils belong there as ld, as, ar, ranlib, nm, strip, objdump
 VERIFIED
 --------
 
-Applied to a clean copy of the base: patch exit 0, no fuzz, no .orig or .rej,
-the six MorphOS files removed and all twelve resulting files byte-identical to
-the tree this was generated from.
+Applied to a clean copy of the base: patch exit 0, 0 FAILED, 0 fuzz, 0 ignored
+hunks, no .orig or .rej, the six MorphOS files removed, and all 26 files the
+patch touches byte-identical to the tree it was generated from.  Controls: a
+file the patch does not touch (gcc/tree.c) also matches, and a second apply is
+refused with exit 1.
 
 Built and installed, then measured on the compiler itself, with no --specs=
 anywhere: Target ppc-warpos, Thread model warpos, zero occurrences of the string
 morphos in -v, in all 341 predefined macros, and in all 194 lines of -dumpspecs.
 C and C++ both link AmigaOS hunk executables.
+
+Across the whole installed tree -- 2772 files under /gg -- the string morphos
+survives in six, none of them this toolchain's own code: two MorphOS Development
+Team copyright lines in SDK headers (hardware/vector.h, hardware/atomic.h), the
+unused SDL_config.h.default template, a portability #if in mikmod.h, an
+Objective-C branch in objc.h, and one .mos- suffixed backup file.  Control: 51
+files contain warpos.
+
+Note make install-gcc does not remove the old names it once installed: after
+this rename, morphos.h, morphos-protos.h and morphos-stdint.h were left behind
+in lib/gcc-lib/ppc-warpos/9.2.0/plugin/include/config/rs6000/ beside the new
+warpos ones, and had to be cleared by hand.
 
 Run on real hardware: a C program built with nothing but
 `ppc-warpos-gcc -O2 -o prog prog.c` printed __WARPOS__ defined, __MORPHOS__ not
@@ -248,6 +301,33 @@ diff -ruN a/config.sub b/config.sub
  	     | powermax* | dnix* | nx6 | nx7 | sei* | dragonfly* \
  	     | skyos* | haiku* | rdos* | toppers* | drops* | es* \
  	     | onefs* | tirtos* | phoenix* | fuchsia* | redox* | bme* \
+diff -ruN a/gcc/common/config/rs6000/rs6000-common.c b/gcc/common/config/rs6000/rs6000-common.c
+--- a/gcc/common/config/rs6000/rs6000-common.c	2026-12-17 10:30:58.141788749 +0100
++++ b/gcc/common/config/rs6000/rs6000-common.c	2026-12-17 10:37:37.401394490 +0100
+@@ -28,9 +28,9 @@
+ #include "flags.h"
+ #include "params.h"
+ 
+-#ifdef TARGET_USES_MORPHOS_OPT
++#ifdef TARGET_USES_WARPOS_OPT
+ /* mclib */
+-const char *morphos_mclib_name = (char *)0;
++const char *warpos_mclib_name = (char *)0;
+ #endif
+ 
+ /* Implement TARGET_OPTION_OPTIMIZATION_TABLE.  */
+@@ -233,9 +233,9 @@
+       opts->x_rs6000_recip_name = (value) ? "default" : "none";
+       break;
+ 
+-	#ifdef TARGET_USES_MORPHOS_OPT
++	#ifdef TARGET_USES_WARPOS_OPT
+ 		case OPT_mclib_:
+-		  morphos_mclib_name = arg;
++		  warpos_mclib_name = arg;
+ 		  break;
+ 	#endif
+ 	}
 diff -ruN a/gcc/config/rs6000/morphos-protos.h b/gcc/config/rs6000/morphos-protos.h
 --- a/gcc/config/rs6000/morphos-protos.h	2026-12-17 02:37:11.955819938 +0100
 +++ b/gcc/config/rs6000/morphos-protos.h	1970-01-01 01:00:00.000000000 +0100
@@ -879,6 +959,133 @@ diff -ruN a/gcc/config/rs6000/morphos.opt b/gcc/config/rs6000/morphos.opt
 -
 -Waltivec-long-deprecated
 -Driver Alias(mwarn-altivec-long)
+diff -ruN a/gcc/config/rs6000/rs6000.c b/gcc/config/rs6000/rs6000.c
+--- a/gcc/config/rs6000/rs6000.c	2026-12-17 10:37:37.355358331 +0100
++++ b/gcc/config/rs6000/rs6000.c	2026-12-17 10:37:37.359230503 +0100
+@@ -5807,7 +5807,7 @@
+ 	putc ('\n', file);
+     }
+ 
+-#if defined(USING_ELFOS_H) && !defined(TARGET_USES_MORPHOS_OPT)
++#if defined(USING_ELFOS_H) && !defined(TARGET_USES_WARPOS_OPT)
+   if (!(rs6000_default_cpu && rs6000_default_cpu[0])
+       && !global_options_set.x_rs6000_cpu_index)
+     {
+@@ -8241,9 +8241,9 @@
+ 
+ #ifdef TARGET_BASEREL	
+   if (TARGET_BASEREL && 
+-      morphos_baserel_operand(x))
++      warpos_baserel_operand(x))
+     {
+-      return morphos_legitimize_baserel_address(x);
++      return warpos_legitimize_baserel_address(x);
+     }
+ #endif
+ 
+@@ -8940,7 +8940,7 @@
+ static bool
+ rs6000_cannot_force_const_mem_baserel (machine_mode mode ATTRIBUTE_UNUSED, rtx x)
+ {
+-  return rs6000_cannot_force_const_mem((machine_mode)0, x) || morphos_baserel_referenced_p(x);
++  return rs6000_cannot_force_const_mem((machine_mode)0, x) || warpos_baserel_referenced_p(x);
+ }
+ #endif
+ 
+@@ -10095,15 +10095,15 @@
+ 
+ #ifdef TARGET_BASEREL
+   if (TARGET_BASEREL &&
+-      morphos_baserel_operand (operands[1]))
++      warpos_baserel_operand (operands[1]))
+     {
+       if (can_create_pseudo_p())
+       {
+-        operands[1] = morphos_legitimize_baserel_address (operands[1]);
++        operands[1] = warpos_legitimize_baserel_address (operands[1]);
+       }
+       else if (GET_CODE(operands[0]) == REG)
+       {
+-        operands[1] = morphos_legitimize_baserel_address_in_place (operands[1], operands[0]);
++        operands[1] = warpos_legitimize_baserel_address_in_place (operands[1], operands[0]);
+       }
+       else
+       {
+@@ -10355,7 +10355,7 @@
+ 	    }
+ #ifdef TARGET_BASEREL
+ 	  if (TARGET_BASEREL &&
+-         morphos_baserel_operand(operands[1]))
++         warpos_baserel_operand(operands[1]))
+ 	    {
+          emit_insn (gen_elf_base_high (target, gen_rtx_REG (Pmode, 13), operands[1]));
+          emit_insn (gen_elf_base_low (operands[0], target, operands[1]));
+@@ -21108,7 +21108,7 @@
+ 				  0));
+ 
+ #ifdef TARGET_BASEREL 
+-	   if (TARGET_BASEREL && morphos_baserel_operand(x))
++	   if (TARGET_BASEREL && warpos_baserel_operand(x))
+         fprintf (file, "@%s", DATA_DATA_RELOC);
+       else
+ #endif
+@@ -21370,7 +21370,7 @@
+ 	  else
+ 	    output_address (mode, XEXP (adjust_address_nv (x, SImode, 8), 0));
+ #ifdef TARGET_BASEREL 
+-	   if (TARGET_BASEREL && morphos_baserel_operand(x))
++	   if (TARGET_BASEREL && warpos_baserel_operand(x))
+         fprintf (file, "@%s", DATA_DATA_RELOC);
+       else
+ #endif
+@@ -21429,7 +21429,7 @@
+ 	  else
+ 	    output_address (mode, XEXP (adjust_address_nv (x, SImode, 12), 0));
+ #ifdef TARGET_BASEREL 
+-	   if (TARGET_BASEREL && morphos_baserel_operand(x))
++	   if (TARGET_BASEREL && warpos_baserel_operand(x))
+         fprintf (file, "@%s", DATA_DATA_RELOC);
+       else
+ #endif
+@@ -21538,7 +21538,7 @@
+     {
+       output_addr_const (file, x);
+ #ifdef TARGET_BASEREL 
+-	   if (TARGET_BASEREL && morphos_baserel_operand(x))
++	   if (TARGET_BASEREL && warpos_baserel_operand(x))
+         fprintf (file, "@%s", DATA_DATA_RELOC);
+       else
+ #endif
+@@ -21577,7 +21577,7 @@
+     {
+       output_addr_const (file, XEXP (x, 1));
+ #ifdef TARGET_BASEREL 
+-	   if (TARGET_BASEREL && morphos_baserel_operand(x))
++	   if (TARGET_BASEREL && warpos_baserel_operand(x))
+ 	      fprintf (file, "@%s@l(%s)", DATA_DATA_RELOC, reg_names[ REGNO (XEXP (x, 0)) ]);
+ 	   else
+ #endif
+@@ -33313,7 +33313,7 @@
+                   case SECCAT_BSS:
+                   case SECCAT_SBSS:
+                   case SECCAT_TBSS:
+-                    SYMBOL_REF_FLAGS (symbol) |= SYMBOL_FLAG_MORPHOS_BASEREL;
++                    SYMBOL_REF_FLAGS (symbol) |= SYMBOL_FLAG_WARPOS_BASEREL;
+                     break;
+                   default:
+                     break;
+diff -ruN a/gcc/config/rs6000/rs6000.md b/gcc/config/rs6000/rs6000.md
+--- a/gcc/config/rs6000/rs6000.md	2026-12-17 10:37:37.374148409 +0100
++++ b/gcc/config/rs6000/rs6000.md	2026-12-17 10:37:37.376081074 +0100
+@@ -10141,7 +10141,7 @@
+   [(set (match_operand:SI 0 "gpc_reg_operand" "=r,r")
+ 	(lo_sum:SI (match_operand:SI 1 "gpc_reg_operand" "b,!*r")
+ 		   (match_operand 2 "" "")))]
+-   "TARGET_ELF && ! TARGET_64BIT && TARGET_BASEREL && morphos_baserel_operand(operands[2])"
++   "TARGET_ELF && ! TARGET_64BIT && TARGET_BASEREL && warpos_baserel_operand(operands[2])"
+    "@
+     {cal|la} %0,%2@drel@l(%1)
+     {ai|addic} %0,%1,%K2")
 diff -ruN a/gcc/config/rs6000/t-morphos b/gcc/config/rs6000/t-morphos
 --- a/gcc/config/rs6000/t-morphos	2026-12-17 02:37:11.961328610 +0100
 +++ b/gcc/config/rs6000/t-morphos	1970-01-01 01:00:00.000000000 +0100
@@ -957,29 +1164,29 @@ diff -ruN a/gcc/config/rs6000/t-warpos b/gcc/config/rs6000/t-warpos
 +
 diff -ruN a/gcc/config/rs6000/warpos-protos.h b/gcc/config/rs6000/warpos-protos.h
 --- a/gcc/config/rs6000/warpos-protos.h	1970-01-01 01:00:00.000000000 +0100
-+++ b/gcc/config/rs6000/warpos-protos.h	2026-12-17 02:37:11.974538272 +0100
++++ b/gcc/config/rs6000/warpos-protos.h	2026-12-17 10:37:37.397865018 +0100
 @@ -0,0 +1,21 @@
-+#ifndef GCC_MORPHOS_PROTOS_H
-+#define GCC_MORPHOS_PROTOS_H
++#ifndef GCC_WARPOS_PROTOS_H
++#define GCC_WARPOS_PROTOS_H
 +
-+extern const char *morphos_check_pch_target_flags (int old_flags);
++extern const char *warpos_check_pch_target_flags (int old_flags);
 +
 +#ifdef RTX_CODE
 +
-+extern rtx morphos_legitimize_baserel_address(rtx);
-+extern rtx morphos_legitimize_baserel_address_in_place(rtx, rtx);
-+extern bool morphos_baserel_operand(rtx);
-+extern bool morphos_baserel_referenced_p (rtx);
-+extern bool morphos_use_anchors_for_symbol_p (const_rtx);
++extern rtx warpos_legitimize_baserel_address(rtx);
++extern rtx warpos_legitimize_baserel_address_in_place(rtx, rtx);
++extern bool warpos_baserel_operand(rtx);
++extern bool warpos_baserel_referenced_p (rtx);
++extern bool warpos_use_anchors_for_symbol_p (const_rtx);
 +
 +#ifdef TREE_CODE
-+extern int morphos_not_baserel_tree_p(tree);
-+extern tree morphos_handle_saveds_attribute (tree *, tree, tree, int, bool*);
++extern int warpos_not_baserel_tree_p(tree);
++extern tree warpos_handle_saveds_attribute (tree *, tree, tree, int, bool*);
 +#endif /* TREE_CODE */
 +
 +#endif /* RTX_CODE */
 +
-+#endif /* GCC_MORPHOS_PROTOS_H */
++#endif /* GCC_WARPOS_PROTOS_H */
 diff -ruN a/gcc/config/rs6000/warpos-stdint.h b/gcc/config/rs6000/warpos-stdint.h
 --- a/gcc/config/rs6000/warpos-stdint.h	1970-01-01 01:00:00.000000000 +0100
 +++ b/gcc/config/rs6000/warpos-stdint.h	2026-12-17 02:37:11.971813794 +0100
@@ -1037,7 +1244,7 @@ diff -ruN a/gcc/config/rs6000/warpos-stdint.h b/gcc/config/rs6000/warpos-stdint.
 +
 diff -ruN a/gcc/config/rs6000/warpos.c b/gcc/config/rs6000/warpos.c
 --- a/gcc/config/rs6000/warpos.c	1970-01-01 01:00:00.000000000 +0100
-+++ b/gcc/config/rs6000/warpos.c	2026-12-17 02:37:11.982270924 +0100
++++ b/gcc/config/rs6000/warpos.c	2026-12-17 10:37:37.391759720 +0100
 @@ -0,0 +1,195 @@
 +#include "config.h"
 +#include "system.h"
@@ -1119,7 +1326,7 @@ diff -ruN a/gcc/config/rs6000/warpos.c b/gcc/config/rs6000/warpos.c
 +#include "attribs.h"
 +
 +/* mclib */
-+//const char *morphos_mclib_name = (char *)0;
++//const char *warpos_mclib_name = (char *)0;
 +
 +#define STACKSIZE 2097152
 +#define str(s) #s
@@ -1137,7 +1344,7 @@ diff -ruN a/gcc/config/rs6000/warpos.c b/gcc/config/rs6000/warpos.c
 +);
 +
 +/* mbaserel32 */
-+rtx morphos_legitimize_baserel_address(rtx addr)
++rtx warpos_legitimize_baserel_address(rtx addr)
 +{
 +	rtx dest = gen_reg_rtx (Pmode);
 +    
@@ -1147,7 +1354,7 @@ diff -ruN a/gcc/config/rs6000/warpos.c b/gcc/config/rs6000/warpos.c
 +	return dest;
 +}
 +
-+rtx morphos_legitimize_baserel_address_in_place(rtx addr, rtx dest)
++rtx warpos_legitimize_baserel_address_in_place(rtx addr, rtx dest)
 +{
 +	emit_insn (gen_elf_base_high (dest, gen_rtx_REG (Pmode, 13), addr));
 +	emit_insn (gen_elf_base_low (dest, dest, addr));
@@ -1155,19 +1362,19 @@ diff -ruN a/gcc/config/rs6000/warpos.c b/gcc/config/rs6000/warpos.c
 +	return dest;
 +}
 +
-+bool morphos_baserel_operand(rtx x)
++bool warpos_baserel_operand(rtx x)
 +{
 +   if (TARGET_BASEREL)
 +	{
 +		if (GET_CODE(x) == SYMBOL_REF)
-+			return SYMBOL_REF_MORPHOS_BASEREL_P(x);
++			return SYMBOL_REF_WARPOS_BASEREL_P(x);
 +		else if (GET_CODE(x) == CONST
 +					&& GET_CODE(XEXP(x, 0)) == PLUS
 +					&& GET_CODE(XEXP(XEXP(x, 0), 0)) == SYMBOL_REF
 +					&& GET_CODE(XEXP(XEXP(x, 0), 1)) == CONST_INT)
-+						return morphos_baserel_operand(XEXP(XEXP(x, 0), 0));
++						return warpos_baserel_operand(XEXP(XEXP(x, 0), 0));
 +		else if (GET_CODE(x) == LO_SUM)
-+						return morphos_baserel_operand(XEXP(x, 1));
++						return warpos_baserel_operand(XEXP(x, 1));
 +	}
 +
 +	return false;
@@ -1176,21 +1383,21 @@ diff -ruN a/gcc/config/rs6000/warpos.c b/gcc/config/rs6000/warpos.c
 +
 +#if 0
 +static int
-+morphos_baserel_symbol_ref_1 (rtx *x, void *data ATTRIBUTE_UNUSED)
++warpos_baserel_symbol_ref_1 (rtx *x, void *data ATTRIBUTE_UNUSED)
 +{
-+  return SYMBOL_REF_MORPHOS_BASEREL_P (*x);
++  return SYMBOL_REF_WARPOS_BASEREL_P (*x);
 +}
 +
 +
-+bool morphos_baserel_referenced_p (rtx x)
++bool warpos_baserel_referenced_p (rtx x)
 +{
 +  if (!TARGET_BASEREL)
 +    return false;
 +
-+  return for_each_rtx (&x, &morphos_baserel_symbol_ref_1, 0);
++  return for_each_rtx (&x, &warpos_baserel_symbol_ref_1, 0);
 +}
 +#else
-+bool morphos_baserel_referenced_p (rtx x)
++bool warpos_baserel_referenced_p (rtx x)
 +{
 +	subrtx_iterator::array_type array;
 +
@@ -1199,7 +1406,7 @@ diff -ruN a/gcc/config/rs6000/warpos.c b/gcc/config/rs6000/warpos.c
 +
 +	FOR_EACH_SUBRTX (iter, array, x, NONCONST /* <= not sure about this one */)
 +	{
-+		if (SYMBOL_REF_MORPHOS_BASEREL_P(*iter))
++		if (SYMBOL_REF_WARPOS_BASEREL_P(*iter))
 +			return true;
 +	}
 + 
@@ -1207,7 +1414,7 @@ diff -ruN a/gcc/config/rs6000/warpos.c b/gcc/config/rs6000/warpos.c
 +}
 +#endif
 +
-+tree morphos_handle_saveds_attribute(tree *node, tree name, tree args ATTRIBUTE_UNUSED, int flags ATTRIBUTE_UNUSED, bool *no_add_attrs)
++tree warpos_handle_saveds_attribute(tree *node, tree name, tree args ATTRIBUTE_UNUSED, int flags ATTRIBUTE_UNUSED, bool *no_add_attrs)
 +{
 +	if (TREE_CODE (*node) != FUNCTION_TYPE
 +		&& TREE_CODE (*node) != FIELD_DECL
@@ -1220,15 +1427,15 @@ diff -ruN a/gcc/config/rs6000/warpos.c b/gcc/config/rs6000/warpos.c
 +  return NULL_TREE;
 +}
 +
-+bool morphos_use_anchors_for_symbol_p (const_rtx symbol)
++bool warpos_use_anchors_for_symbol_p (const_rtx symbol)
 +{
-+	if (TARGET_BASEREL && SYMBOL_REF_MORPHOS_BASEREL_P(symbol))
++	if (TARGET_BASEREL && SYMBOL_REF_WARPOS_BASEREL_P(symbol))
 +		return false;
 +	else
 +		return default_use_anchors_for_symbol_p (symbol);
 +}
 +
-+const char *morphos_check_pch_target_flags (int old_flags)
++const char *warpos_check_pch_target_flags (int old_flags)
 +{
 +	if ((old_flags ^ target_flags) & MASK_BASEREL)
 +		return "created and used with different setting -mbaserel32";
@@ -1236,7 +1443,7 @@ diff -ruN a/gcc/config/rs6000/warpos.c b/gcc/config/rs6000/warpos.c
 +}
 diff -ruN a/gcc/config/rs6000/warpos.h b/gcc/config/rs6000/warpos.h
 --- a/gcc/config/rs6000/warpos.h	1970-01-01 01:00:00.000000000 +0100
-+++ b/gcc/config/rs6000/warpos.h	2026-12-17 02:37:11.969008283 +0100
++++ b/gcc/config/rs6000/warpos.h	2026-12-17 10:37:37.394846866 +0100
 @@ -0,0 +1,309 @@
 +#undef  MD_EXEC_PREFIX
 +#undef  MD_STARTFILE_PREFIX
@@ -1290,7 +1497,7 @@ diff -ruN a/gcc/config/rs6000/warpos.h b/gcc/config/rs6000/warpos.h
 +
 +
 +#define IS_MCLIB(__MCL__) \
-+  (strcmp(morphos_mclib_name, __MCL__) == 0)
++  (strcmp(warpos_mclib_name, __MCL__) == 0)
 +
 +#undef TARGET_OS_CPP_BUILTINS
 +#define TARGET_OS_CPP_BUILTINS()                \
@@ -1307,7 +1514,7 @@ diff -ruN a/gcc/config/rs6000/warpos.h b/gcc/config/rs6000/warpos.h
 +      builtin_assert ("cpu=powerpc");           \
 +      builtin_assert ("machine=powerpc");       \
 +      builtin_assert ("system=warpos");        \
-+      if ( !morphos_mclib_name || IS_MCLIB("ixemul")) \
++      if ( !warpos_mclib_name || IS_MCLIB("ixemul")) \
 +        {                                       \
 +          builtin_define_std ("ixemul");        \
 +         builtin_define_std ("__ixemul");      \
@@ -1512,28 +1719,28 @@ diff -ruN a/gcc/config/rs6000/warpos.h b/gcc/config/rs6000/warpos.h
 +  {"startfile_newlib", STARTFILE_NEWLIB_SPEC}, \
 +  {"endfile_newlib", ENDFILE_NEWLIB_SPEC},
 +
-+/* MorphOS specific attributes */
++/* WarpOS specific attributes */
 +#if 1
 +#define SUBTARGET_ATTRIBUTE_TABLE \
-+  { "saveds", 0, 0, false, true, true, false, morphos_handle_saveds_attribute, NULL }
++  { "saveds", 0, 0, false, true, true, false, warpos_handle_saveds_attribute, NULL }
 +
 +
 +/* Data-Data reloc name */
 +#define DATA_DATA_RELOC "drel"
 +
-+/* MorphOS symbol-ref flags */
-+#define SYMBOL_FLAG_MORPHOS_BASEREL (SYMBOL_FLAG_MACH_DEP << 0)
-+#define SYMBOL_REF_MORPHOS_BASEREL_P(RTX) \
-+  (GET_CODE (RTX) == SYMBOL_REF && ((SYMBOL_REF_FLAGS (RTX) & SYMBOL_FLAG_MORPHOS_BASEREL) != 0))
++/* WarpOS symbol-ref flags */
++#define SYMBOL_FLAG_WARPOS_BASEREL (SYMBOL_FLAG_MACH_DEP << 0)
++#define SYMBOL_REF_WARPOS_BASEREL_P(RTX) \
++  (GET_CODE (RTX) == SYMBOL_REF && ((SYMBOL_REF_FLAGS (RTX) & SYMBOL_FLAG_WARPOS_BASEREL) != 0))
 +
 +
 +/* Do not try to mix normal/baserel32 pch files */
 +#undef TARGET_CHECK_PCH_TARGET_FLAGS
-+#define TARGET_CHECK_PCH_TARGET_FLAGS morphos_check_pch_target_flags
++#define TARGET_CHECK_PCH_TARGET_FLAGS warpos_check_pch_target_flags
 +
 +/* Do not use anchors for brel ref objects */
 +#undef TARGET_USE_ANCHORS_FOR_SYMBOL_P
-+#define TARGET_USE_ANCHORS_FOR_SYMBOL_P morphos_use_anchors_for_symbol_p
++#define TARGET_USE_ANCHORS_FOR_SYMBOL_P warpos_use_anchors_for_symbol_p
 +#endif
 +
 +/* We always use gas */
@@ -1545,8 +1752,8 @@ diff -ruN a/gcc/config/rs6000/warpos.h b/gcc/config/rs6000/warpos.h
 +#define HAVE_AS_TLS 0
 +
 +/* Use warpos.opt */
-+extern const char *morphos_mclib_name;
-+#define TARGET_USES_MORPHOS_OPT 1
++extern const char *warpos_mclib_name;
++#define TARGET_USES_WARPOS_OPT 1
 diff -ruN a/gcc/config/rs6000/warpos.opt b/gcc/config/rs6000/warpos.opt
 --- a/gcc/config/rs6000/warpos.opt	1970-01-01 01:00:00.000000000 +0100
 +++ b/gcc/config/rs6000/warpos.opt	2026-12-17 02:37:11.977085424 +0100
@@ -1638,6 +1845,18 @@ diff -ruN a/gcc/configure.ac b/gcc/configure.ac
      target_thread_file=${enable_threads}
      ;;
    *)
+diff -ruN a/gcc/gcov-io.h b/gcc/gcov-io.h
+--- a/gcc/gcov-io.h	2026-12-17 10:37:37.385862372 +0100
++++ b/gcc/gcov-io.h	2026-12-17 10:37:37.386976593 +0100
+@@ -179,7 +179,7 @@
+ #endif
+ #endif
+ 
+-#if defined (HOST_HAS_F_SETLKW) && !defined (TARGET_USES_MORPHOS_OPT)
++#if defined (HOST_HAS_F_SETLKW) && !defined (TARGET_USES_WARPOS_OPT)
+ #define GCOV_LOCKED 1
+ #else
+ #define GCOV_LOCKED 0
 diff -ruN a/libgcc/config.host b/libgcc/config.host
 --- a/libgcc/config.host	2026-12-17 02:37:11.909958009 +0100
 +++ b/libgcc/config.host	2026-12-17 09:28:07.790259320 +0100
@@ -1666,7 +1885,16 @@ diff -ruN a/libgcc/configure b/libgcc/configure
  
 diff -ruN a/libstdc++-v3/configure b/libstdc++-v3/configure
 --- a/libstdc++-v3/configure	2026-12-17 02:37:11.929131432 +0100
-+++ b/libstdc++-v3/configure	2026-12-17 02:37:11.936900763 +0100
++++ b/libstdc++-v3/configure	2026-12-17 10:30:58.219797941 +0100
+@@ -6238,7 +6238,7 @@
+     lt_cv_sys_max_cmd_len=8192;
+     ;;
+ 
+-  amigaos* | morphos*)
++  amigaos* | warpos*)
+     # On AmigaOS with pdksh, this test takes hours, literally.
+     # So we just punt and use a minimum line length of 8192.
+     lt_cv_sys_max_cmd_len=8192;
 @@ -15426,7 +15426,7 @@
      tpf)	thread_header=config/s390/gthr-tpf.h ;;
      vxworks)	thread_header=config/gthr-vxworks.h ;;
@@ -1676,3 +1904,24 @@ diff -ruN a/libstdc++-v3/configure b/libstdc++-v3/configure
  esac
  
  
+@@ -66441,7 +66441,7 @@
+ done
+ 
+     ;;
+-  *-morphos*)
++  *-warpos*)
+ 
+   # All these tests are for C++; save the language and the compiler flags.
+   # The CXXFLAGS thing is suspicious, but based on similar bits previously
+diff -ruN a/libstdc++-v3/crossconfig.m4 b/libstdc++-v3/crossconfig.m4
+--- a/libstdc++-v3/crossconfig.m4	2026-12-17 10:30:58.175364138 +0100
++++ b/libstdc++-v3/crossconfig.m4	2026-12-17 10:30:58.184806000 +0100
+@@ -207,7 +207,7 @@
+     AC_CHECK_FUNCS(aligned_alloc posix_memalign memalign _aligned_malloc)
+     AC_CHECK_FUNCS(_wfopen)
+     ;;
+-  *-morphos*)
++  *-warpos*)
+     GLIBCXX_CHECK_COMPILER_FEATURES
+     GLIBCXX_CHECK_LINKER_FEATURES
+     GLIBCXX_CHECK_MATH_SUPPORT
