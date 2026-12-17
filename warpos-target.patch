@@ -97,30 +97,41 @@ system=warpos.  __PPC__, WARPUP, NEWLIB and the AMIGA/_AMIGA/amigaos/__amigaos__
 family are unchanged.
 
 
-CRTSTUFF IS NOT BUILT
----------------------
+extra_parts IS EMPTY
+--------------------
 
-The warpos stanzas carry no crtbegin/crtend in extra_parts, because this target
-never links them and they cannot be compiled -mrelocatable:
+Both warpos stanzas set extra_parts to nothing.  Two different reasons.
+
+crtbegin/crtend CANNOT be built, because gas refuses crtstuff's section-relative
+relocations and DRIVER_SELF_SPECS puts -mrelocatable on every compile:
 
     /tmp/ccXXXXXX.s:60: Error: relocation cannot be done when using -mrelocatable
 
-That is gas refusing crtstuff's section-relative relocations, and with
-DRIVER_SELF_SPECS injecting -mrelocatable into everything there is no compile of
-crtstuff that succeeds.  (Adding -mno-relocatable for it would contradict the
-whole point of this target, and is not done anywhere here.)
+There is no flag that should be added to get round that: -mrelocatable is the
+entire point of this target, and -mno-relocatable appears nowhere here except
+inside DRIVER_SELF_SPECS' own opt-out clause.
 
-They are not needed.  Three measurements:
+ecrti/ecrtn/ncrti/ncrtn build fine -- they are assembled from eabi-ci.S and
+sol-ci.S (rs6000/t-ppccomm) rather than compiled, so -mrelocatable never reaches
+them, and ecrti.o comes out with 0 ADDR16 relocations.  They are dropped because
+nothing links them.
 
-    a working /gg/ppc-warpos/lib   holds 0 crt entries
+What was measured, for all of them:
+
+    a working /gg/ppc-warpos/lib   holds 0 crt-ish entries
     *startfile: and *endfile:      name only wosstart68k.o, startupwos.o, end.o
-    a real -### link               crtbegin 0 times, wosstart68k 1, startupwos 1
+    a real -### link               crtbegin 0, ecrti 0, ecrtn 0, ncrti 0,
+                                   ncrtn 0; wosstart68k 1, startupwos 1
 
-The crtbegin references left in gcc -dumpspecs are inside the ixemul, libnix and
+The crtbegin references left in gcc -dumpspecs sit inside the ixemul, libnix and
 newlib startfile specs, which nothing expands once this patch replaces
 STARTFILE_SPEC.  C++ exception tables do not need crtbegin here either:
 binutils/0009 marks the start and end of the collected .eh_frame so the table is
 registered at run time.
+
+With extra_parts empty, make all-target-libgcc exits 0 and produces libgcc.a at
+152 members with ADDR16_HA 0 and ADDR16_LO 0, and none of crtbegin.o, crtend.o,
+ecrti.o, ecrtn.o, ncrti.o or ncrtn.o is built.
 
 Note the variable governing crtstuff's flags lives in libgcc, not gcc:
 libgcc/config.host's tmake_file pulls rs6000/t-crtstuff, while
@@ -1629,14 +1640,14 @@ diff -ruN a/gcc/configure.ac b/gcc/configure.ac
    *)
 diff -ruN a/libgcc/config.host b/libgcc/config.host
 --- a/libgcc/config.host	2026-12-17 02:37:11.909958009 +0100
-+++ b/libgcc/config.host	2026-12-17 09:15:49.420721039 +0100
++++ b/libgcc/config.host	2026-12-17 09:28:07.790259320 +0100
 @@ -1093,6 +1093,10 @@
  	tmake_file="${tmake_file} rs6000/t-ppccomm rs6000/t-savresfgpr rs6000/t-crtstuff t-crtstuff-pic t-fdpbit rs6000/t-gthr-warpos"
  	extra_parts="$extra_parts crtbegin.o crtend.o crtbeginS.o crtendS.o crtbeginT.o ecrti.o ecrtn.o ncrti.o ncrtn.o"
  	;;
 +powerpc-*-warpos*)
 +	tmake_file="${tmake_file} rs6000/t-ppccomm rs6000/t-savresfgpr rs6000/t-crtstuff t-crtstuff-pic t-fdpbit rs6000/t-gthr-warpos"
-+	extra_parts="$extra_parts ecrti.o ecrtn.o ncrti.o ncrtn.o"
++	extra_parts=""
 +	;;
  powerpc-*-netbsd*)
  	tmake_file="$tmake_file rs6000/t-netbsd rs6000/t-crtstuff"
