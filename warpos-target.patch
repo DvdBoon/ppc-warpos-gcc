@@ -1,0 +1,1636 @@
+A ppc-warpos target for gcc 9.2.0
+=================================
+
+Adds `ppc-warpos` as a gcc target so the driver produces WarpOS hunk
+executables with no spec file on the command line.  With this and the patched
+binutils, `ppc-warpos-gcc -O2 -o prog prog.c` is the whole command: no
+--specs=warpup, no warpcollect, no elf2exe2, no elf2exe3.
+
+
+BASE
+----
+
+Apply on top of the MorphOS SDK chain plus the gthr patch, in this order:
+
+    tar xf gcc-9.2.0.tar.xz
+    cd gcc-9.2.0
+    patch -p1    < ../gcc-9-morphos.diff
+    patch -p1 -E < ../warpos-gthr.patch
+    patch -p1 -E < ../warpos-target.patch
+
+Both SDK inputs ship in sdk-source-*.tar.xz, directory gcc9/.  The order
+matters: four files -- config/gthr.m4, libgcc/config.host, libgcc/configure and
+libstdc++-v3/configure -- are touched by both patches, and this one is cut
+against the tree with the gthr patch already on it.
+
+**-E is required**, as for the gthr patch: a unified diff cannot express a
+rename, so six MorphOS files are emptied and six WarpOS ones created.
+
+
+WHAT IT CHANGES
+---------------
+
+The target itself:
+
+    config.sub                 a warpos) case, powerpc-unknown-warpos
+    gcc/config.gcc             a powerpc-*-warpos* stanza; the now-dead
+                               powerpc-*-morphos* stanza removed
+    gcc/config.host            p*pc-*-warpos* -> prefix and local_prefix /gg
+    libgcc/config.host         a powerpc-*-warpos* stanza
+
+Renamed, so nothing in the target's own files carries the other OS's name:
+
+    gcc/config/rs6000/morphos.h         -> warpos.h
+    gcc/config/rs6000/morphos-stdint.h  -> warpos-stdint.h
+    gcc/config/rs6000/morphos-protos.h  -> warpos-protos.h
+    gcc/config/rs6000/morphos.opt       -> warpos.opt
+    gcc/config/rs6000/t-morphos         -> t-warpos
+    gcc/config/rs6000/morphos.c         -> warpos.c
+
+Thread model, renamed rather than added, at five sites -- config/gthr.m4:24,
+libgcc/configure:5553, libstdc++-v3/configure:15429, gcc/configure.ac:1654 and
+gcc/configure:11864.  The last two are the --enable-threads validation list,
+which rejects an unlisted package outright, so --enable-threads=warpos
+configuring at all is the proof the rename took.  The compiler then reports
+`Thread model: warpos`.
+
+
+THE SPEC CHANGES, in warpos.h
+-----------------------------
+
+These are what remove the need for a spec file.  Each replaces what the warpup
+spec file supplied at run time:
+
+    CPP_OS_DEFAULT_SPEC   -nostdinc plus the seven /gg/ppc-warpos include trees
+                          and -D__PPC__ -DWARPUP -DNEWLIB.  Replaces the mclib
+                          dispatch, which routed includes to ixemul's
+                          /gg/include -- the MorphOS C library.
+    LINK_SPEC             -L/gg/ppc-warpos/newlib/lib/ -L/gg/ppc-warpos/lib/
+    LIB_SPEC              -lgccwos -lm -lglosswos -lcwos -lglosswos -lgccwos,
+                          with a %{woslibs:...} alternative for the SDL set
+    LIBGCC_SPEC           /gg/ppc-warpos/lib/libgccwos.a%s.  Without this gcc
+                          defaults it to -lgcc (gcc.c:786-793) and the link
+                          fails on a library of that name.
+    STARTFILE_SPEC        wosstart68k.o then startupwos.o
+    ENDFILE_SPEC          end.o
+    DRIVER_SELF_SPECS     %{!mrelocatable:%{!mno-relocatable:-mrelocatable}}
+
+That last one is not optional.  The hunk format has no relocation type for a
+16-bit half of an address, so a default PowerPC lis/addi pair cannot be
+expressed and the link dies with
+
+    no equivalent for ELF reloc R_PPC_ADDR16_HA (type 6)
+
+on nothing more exotic than a printf string literal.  -mrelocatable routes
+address loads through .got2 instead.  Unlike a flag in CFLAGS a configure script
+cannot discard it; -mno-relocatable still opts out.  Note gcc -dumpspecs prints
+*self_spec: as empty whatever DRIVER_SELF_SPECS holds -- that spec name belongs
+to spec FILES.  Check with -### instead.
+
+Also removed: four dead SUBTARGET_EXTRA_SPECS entries -- cpp_morphos_default,
+link_morphos_default, startfile_morphos_default, endfile_morphos_default --
+with their bodies.  Once the four spec macros above are replaced, nothing
+expands them, and they were the last MorphOS names that gcc -dumpspecs printed.
+
+The predefined macros become __WARPOS__ / __warpos__ and the system assertion
+system=warpos.  __PPC__, WARPUP, NEWLIB and the AMIGA/_AMIGA/amigaos/__amigaos__
+family are unchanged.
+
+
+WHAT IS DELIBERATELY NOT RENAMED
+--------------------------------
+
+The C identifiers inside warpos.c, warpos-protos.h and warpos.h keep their
+morphos_ names: morphos_legitimize_baserel_address, morphos_baserel_operand,
+morphos_handle_saveds_attribute, morphos_check_pch_target_flags,
+SYMBOL_REF_MORPHOS_BASEREL_P, GCC_MORPHOS_PROTOS_H, morphos_mclib_name,
+TARGET_USES_MORPHOS_OPT.  They are internal to the compiler binary and emit
+nothing: warpos.c contains no string literal with that name in it, so none of it
+reaches an object file or any compiler output.
+
+
+TWO HEADERS OUTSIDE THIS PATCH NEED THE SAME GUARD
+--------------------------------------------------
+
+Renaming the predefined macro changes what code guarded on the old one compiles
+to.  Two installed headers branch on it in ways that matter and must be moved to
+__WARPOS__ by hand or by the newlib side:
+
+    newlib/include/pthread.h                wraps select() in
+                                            pthread_testcancel; the wrapper is
+                                            silently lost otherwise
+    newlib/include/c++/bits/locale_classes.h  changes the constness of
+                                            _S_twinned_facets, and a prebuilt
+                                            libstdc++.a was compiled with the
+                                            old branch
+
+Three others need nothing: mikmod.h also tests _AMIGA and __amigaos__, which are
+still defined; SDL's live SDL_config.h has no such branch at all (only the
+unused SDL_config.h.default template does); and objc.h matters only for
+Objective-C.
+
+
+BUILDING
+--------
+
+gmp, mpfr and mpc are linked into cc1 and therefore come from the HOST.  The
+libgmp.a shipped in the SDK's gcc9/libs/ is 32-bit PowerPC, for building gcc on
+MorphOS, and cannot be linked into an x86-64 cc1.
+
+    ../gcc-9.2.0/configure --target=ppc-warpos \
+      --prefix=/gg --with-sysroot=/gg \
+      --libexecdir=/gg/lib --oldincludedir=/gg/include \
+      --program-prefix=ppc-warpos- \
+      --enable-languages=c,c++ --enable-threads=warpos \
+      --disable-multilib --disable-shared --disable-bootstrap \
+      --with-plugin-ld=no --enable-version-specific-runtime-libs \
+      --with-pkgversion=GCC/WarpOS
+    make all-gcc
+    make install-gcc
+
+--disable-multilib matters: the libb32 variant is baserel32, which gas refuses
+together with -mrelocatable.
+
+The driver execs its target tools from <prefix>/ppc-warpos/bin under bare names,
+so the patched binutils belong there as ld, as, ar, ranlib, nm, strip, objdump
+-- the same layout the MorphOS side uses.
+
+
+VERIFIED
+--------
+
+Applied to a clean copy of the base: patch exit 0, no fuzz, no .orig or .rej,
+the six MorphOS files removed and all twelve resulting files byte-identical to
+the tree this was generated from.
+
+Built and installed, then measured on the compiler itself, with no --specs=
+anywhere: Target ppc-warpos, Thread model warpos, zero occurrences of the string
+morphos in -v, in all 341 predefined macros, and in all 194 lines of -dumpspecs.
+C and C++ both link AmigaOS hunk executables.
+
+Run on real hardware: a C program built with nothing but
+`ppc-warpos-gcc -O2 -o prog prog.c` printed __WARPOS__ defined, __MORPHOS__ not
+defined, 3.14159 for a double and 3141592653589 for a long long, and returned 42
+to the shell.
+diff -ruN a/config/gthr.m4 b/config/gthr.m4
+--- a/config/gthr.m4	2026-12-17 02:37:11.821760263 +0100
++++ b/config/gthr.m4	2026-12-17 02:37:11.863941794 +0100
+@@ -21,7 +21,7 @@
+     tpf)	thread_header=config/s390/gthr-tpf.h ;;
+     vxworks)	thread_header=config/gthr-vxworks.h ;;
+     win32)	thread_header=config/i386/gthr-win32.h ;;
+-    morphos)	thread_header=config/rs6000/gthr-warpos.h ;;
++    warpos)	thread_header=config/rs6000/gthr-warpos.h ;;
+ esac
+ AC_SUBST(thread_header)
+ ])
+diff -ruN a/config.sub b/config.sub
+--- a/config.sub	2026-12-17 02:37:11.814803596 +0100
++++ b/config.sub	2026-12-17 02:37:11.817606606 +0100
+@@ -400,6 +400,10 @@
+ 				basic_machine=powerpc-unknown
+ 				os=morphos
+ 				;;
++			warpos)
++				basic_machine=powerpc-unknown
++				os=warpos
++				;;
+ 			moxiebox)
+ 				basic_machine=moxie-unknown
+ 				os=moxiebox
+@@ -1359,7 +1363,7 @@
+ 	     | openstep* | oskit* | conix* | pw32* | nonstopux* \
+ 	     | storm-chaos* | tops10* | tenex* | tops20* | its* \
+ 	     | os2* | vos* | palmos* | uclinux* | nucleus* \
+-	     | morphos* | superux* | rtmk* | windiss* \
++	     | morphos* | warpos* | superux* | rtmk* | windiss* \
+ 	     | powermax* | dnix* | nx6 | nx7 | sei* | dragonfly* \
+ 	     | skyos* | haiku* | rdos* | toppers* | drops* | es* \
+ 	     | onefs* | tirtos* | phoenix* | fuchsia* | redox* | bme* \
+diff -ruN a/gcc/config/rs6000/morphos-protos.h b/gcc/config/rs6000/morphos-protos.h
+--- a/gcc/config/rs6000/morphos-protos.h	2026-12-17 02:37:11.955819938 +0100
++++ b/gcc/config/rs6000/morphos-protos.h	1970-01-01 01:00:00.000000000 +0100
+@@ -1,21 +0,0 @@
+-#ifndef GCC_MORPHOS_PROTOS_H
+-#define GCC_MORPHOS_PROTOS_H
+-
+-extern const char *morphos_check_pch_target_flags (int old_flags);
+-
+-#ifdef RTX_CODE
+-
+-extern rtx morphos_legitimize_baserel_address(rtx);
+-extern rtx morphos_legitimize_baserel_address_in_place(rtx, rtx);
+-extern bool morphos_baserel_operand(rtx);
+-extern bool morphos_baserel_referenced_p (rtx);
+-extern bool morphos_use_anchors_for_symbol_p (const_rtx);
+-
+-#ifdef TREE_CODE
+-extern int morphos_not_baserel_tree_p(tree);
+-extern tree morphos_handle_saveds_attribute (tree *, tree, tree, int, bool*);
+-#endif /* TREE_CODE */
+-
+-#endif /* RTX_CODE */
+-
+-#endif /* GCC_MORPHOS_PROTOS_H */
+diff -ruN a/gcc/config/rs6000/morphos-stdint.h b/gcc/config/rs6000/morphos-stdint.h
+--- a/gcc/config/rs6000/morphos-stdint.h	2026-12-17 02:37:11.952930800 +0100
++++ b/gcc/config/rs6000/morphos-stdint.h	1970-01-01 01:00:00.000000000 +0100
+@@ -1,51 +0,0 @@
+-/* Definitions for <stdint.h> types on systems using AIX.
+-   Copyright (C) 2009-2018 Free Software Foundation, Inc.
+-
+-This file is part of GCC.
+-
+-GCC is free software; you can redistribute it and/or modify
+-it under the terms of the GNU General Public License as published by
+-the Free Software Foundation; either version 3, or (at your option)
+-any later version.
+-
+-GCC is distributed in the hope that it will be useful,
+-but WITHOUT ANY WARRANTY; without even the implied warranty of
+-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+-GNU General Public License for more details.
+-
+-You should have received a copy of the GNU General Public License
+-along with GCC; see the file COPYING3.  If not see
+-<http://www.gnu.org/licenses/>.  */
+-
+-#define SIG_ATOMIC_TYPE "int"
+-
+-#define INT8_TYPE "signed char"
+-#define INT16_TYPE "short int"
+-#define INT32_TYPE "int"
+-#define INT64_TYPE (LONG_TYPE_SIZE == 64 ? "long int" : "long long int")
+-#define UINT8_TYPE "unsigned char"
+-#define UINT16_TYPE "short unsigned int"
+-#define UINT32_TYPE "unsigned int"
+-#define UINT64_TYPE (LONG_TYPE_SIZE == 64 ? "long unsigned int" : "long long unsigned int")
+-
+-#define INT_LEAST8_TYPE "signed char"
+-#define INT_LEAST16_TYPE "short int"
+-#define INT_LEAST32_TYPE "int"
+-#define INT_LEAST64_TYPE (LONG_TYPE_SIZE == 64 ? "long int" : "long long int")
+-#define UINT_LEAST8_TYPE "unsigned char"
+-#define UINT_LEAST16_TYPE "short unsigned int"
+-#define UINT_LEAST32_TYPE "unsigned int"
+-#define UINT_LEAST64_TYPE (LONG_TYPE_SIZE == 64 ? "long unsigned int" : "long long unsigned int")
+-
+-#define INT_FAST8_TYPE "signed char"
+-#define INT_FAST16_TYPE "short int"
+-#define INT_FAST32_TYPE "int"
+-#define INT_FAST64_TYPE (LONG_TYPE_SIZE == 64 ? "long int" : "long long int")
+-#define UINT_FAST8_TYPE "unsigned char"
+-#define UINT_FAST16_TYPE "short unsigned int"
+-#define UINT_FAST32_TYPE "unsigned int"
+-#define UINT_FAST64_TYPE (LONG_TYPE_SIZE == 64 ? "long unsigned int" : "long long unsigned int")
+-
+-#define INTPTR_TYPE "long int"
+-#define UINTPTR_TYPE "long unsigned int"
+-
+diff -ruN a/gcc/config/rs6000/morphos.c b/gcc/config/rs6000/morphos.c
+--- a/gcc/config/rs6000/morphos.c	2026-12-17 02:37:11.964308613 +0100
++++ b/gcc/config/rs6000/morphos.c	1970-01-01 01:00:00.000000000 +0100
+@@ -1,195 +0,0 @@
+-#include "config.h"
+-#include "system.h"
+-#include "coretypes.h"
+-#include "tm.h"
+-#include "rtl.h"
+-#include "regs.h"
+-#include "hard-reg-set.h"
+-#include "insn-config.h"
+-#include "conditions.h"
+-#include "insn-flags.h"
+-#include "output.h"
+-#include "insn-attr.h"
+-#include "flags.h"
+-#include "hash-set.h"
+-#include "machmode.h"
+-#include "vec.h"
+-#include "double-int.h"
+-#include "input.h"
+-#include "alias.h"
+-#include "symtab.h"
+-#include "wide-int.h"
+-#include "inchash.h"
+-#include "tree.h"
+-#include "cgraph.h"
+-#include "fold-const.h"
+-#include "stringpool.h"
+-#include "varasm.h"
+-#include "stor-layout.h"
+-#include "hashtab.h"
+-#include "function.h"
+-#include "statistics.h"
+-#include "real.h"
+-#include "fixed-value.h"
+-#include "expmed.h"
+-#include "dojump.h"
+-#include "explow.h"
+-#include "calls.h"
+-//#include "emit-rtl.h"
+-#include "stmt.h"
+-#include "expr.h"
+-#include "reload.h"
+-#include "ggc.h"
+-#include "langhooks.h"
+-#include "target.h"
+-#include "tm_p.h"
+-#include "diagnostic-core.h"
+-#include "toplev.h"
+-#include "dominance.h"
+-#include "cfg.h"
+-#include "cfgrtl.h"
+-#include "cfganal.h"
+-#include "lcm.h"
+-#include "cfgbuild.h"
+-#include "cfgcleanup.h"
+-#include "predict.h"
+-#include "basic-block.h"
+-#include "bitmap.h"
+-#include "df.h"
+-#include "debug.h"
+-#include "obstack.h"
+-#include "hash-table.h"
+-#include "tree-ssa-alias.h"
+-#include "internal-fn.h"
+-#include "gimple-fold.h"
+-#include "tree-eh.h"
+-#include "gimple-expr.h"
+-#include "is-a.h"
+-#include "gimple.h"
+-#include "gimplify.h"
+-#include "hash-map.h"
+-#include "plugin-api.h"
+-#include "ipa-ref.h"
+-#include "cgraph.h"
+-#include "lto-streamer.h"
+-#include "lto-section-names.h"
+-#include "rtl-iter.h"
+-//#include "c-tree.h"
+-#include "attribs.h"
+-
+-/* mclib */
+-//const char *morphos_mclib_name = (char *)0;
+-
+-#define STACKSIZE 2097152
+-#define str(s) #s
+-#define sstr(s) str(s)
+-asm("\n"
+-"        .section \".rodata\"\n"
+-"        .align  2\n"
+-"        .globl  __stack\n"
+-"        .ascii  \"StCk\"\n"        /* Magic cookie */
+-"__stack:\n"
+-"        .long   " sstr(STACKSIZE) "\n"
+-"        .ascii  \"sTcK\"\n"        /* Magic cookie */
+-"        .section \".text\"\n"
+-"        .align  2\n"
+-);
+-
+-/* mbaserel32 */
+-rtx morphos_legitimize_baserel_address(rtx addr)
+-{
+-	rtx dest = gen_reg_rtx (Pmode);
+-    
+-	emit_insn (gen_elf_base_high (dest, gen_rtx_REG (Pmode, 13), addr));
+-	emit_insn (gen_elf_base_low (dest, dest, addr));
+-
+-	return dest;
+-}
+-
+-rtx morphos_legitimize_baserel_address_in_place(rtx addr, rtx dest)
+-{
+-	emit_insn (gen_elf_base_high (dest, gen_rtx_REG (Pmode, 13), addr));
+-	emit_insn (gen_elf_base_low (dest, dest, addr));
+-
+-	return dest;
+-}
+-
+-bool morphos_baserel_operand(rtx x)
+-{
+-   if (TARGET_BASEREL)
+-	{
+-		if (GET_CODE(x) == SYMBOL_REF)
+-			return SYMBOL_REF_MORPHOS_BASEREL_P(x);
+-		else if (GET_CODE(x) == CONST
+-					&& GET_CODE(XEXP(x, 0)) == PLUS
+-					&& GET_CODE(XEXP(XEXP(x, 0), 0)) == SYMBOL_REF
+-					&& GET_CODE(XEXP(XEXP(x, 0), 1)) == CONST_INT)
+-						return morphos_baserel_operand(XEXP(XEXP(x, 0), 0));
+-		else if (GET_CODE(x) == LO_SUM)
+-						return morphos_baserel_operand(XEXP(x, 1));
+-	}
+-
+-	return false;
+-}
+-
+-
+-#if 0
+-static int
+-morphos_baserel_symbol_ref_1 (rtx *x, void *data ATTRIBUTE_UNUSED)
+-{
+-  return SYMBOL_REF_MORPHOS_BASEREL_P (*x);
+-}
+-
+-
+-bool morphos_baserel_referenced_p (rtx x)
+-{
+-  if (!TARGET_BASEREL)
+-    return false;
+-
+-  return for_each_rtx (&x, &morphos_baserel_symbol_ref_1, 0);
+-}
+-#else
+-bool morphos_baserel_referenced_p (rtx x)
+-{
+-	subrtx_iterator::array_type array;
+-
+-	if (!TARGET_BASEREL)
+-	  return false;
+-
+-	FOR_EACH_SUBRTX (iter, array, x, NONCONST /* <= not sure about this one */)
+-	{
+-		if (SYMBOL_REF_MORPHOS_BASEREL_P(*iter))
+-			return true;
+-	}
+- 
+-	return false;
+-}
+-#endif
+-
+-tree morphos_handle_saveds_attribute(tree *node, tree name, tree args ATTRIBUTE_UNUSED, int flags ATTRIBUTE_UNUSED, bool *no_add_attrs)
+-{
+-	if (TREE_CODE (*node) != FUNCTION_TYPE
+-		&& TREE_CODE (*node) != FIELD_DECL
+-		&& TREE_CODE (*node) != TYPE_DECL)
+-	{
+-		warning (OPT_Wattributes, "%qE attribute only applies to functions", name);
+-		*no_add_attrs = true;
+-	}
+-
+-  return NULL_TREE;
+-}
+-
+-bool morphos_use_anchors_for_symbol_p (const_rtx symbol)
+-{
+-	if (TARGET_BASEREL && SYMBOL_REF_MORPHOS_BASEREL_P(symbol))
+-		return false;
+-	else
+-		return default_use_anchors_for_symbol_p (symbol);
+-}
+-
+-const char *morphos_check_pch_target_flags (int old_flags)
+-{
+-	if ((old_flags ^ target_flags) & MASK_BASEREL)
+-		return "created and used with different setting -mbaserel32";
+-	return NULL;
+-}
+diff -ruN a/gcc/config/rs6000/morphos.h b/gcc/config/rs6000/morphos.h
+--- a/gcc/config/rs6000/morphos.h	2026-12-17 02:37:11.950221896 +0100
++++ b/gcc/config/rs6000/morphos.h	1970-01-01 01:00:00.000000000 +0100
+@@ -1,319 +0,0 @@
+-#undef  MD_EXEC_PREFIX
+-#undef  MD_STARTFILE_PREFIX
+-
+-#undef  PROCESSOR_DEFAULT
+-#define PROCESSOR_DEFAULT PROCESSOR_PPC604e
+-
+-#undef  DEFAULT_ABI
+-#define DEFAULT_ABI ABI_V4
+-
+-#undef  TARGET_DEFAULT
+-#define TARGET_DEFAULT 0
+-
+-/* Put jump tables in .text to save some relocations */
+-#undef  JUMP_TABLES_IN_TEXT_SECTION
+-#define JUMP_TABLES_IN_TEXT_SECTION 1
+-
+-#undef EH_FRAME_THROUGH_COLLECT2
+-#define EH_FRAME_THROUGH_COLLECT2 1
+-
+-/* We don't care about compatibility in this case as ABI from 2.95.x is not compatible anyway */
+-#undef  DEFAULT_VTABLE_THUNKS
+-#define DEFAULT_VTABLE_THUNKS 1
+-
+-/* Use same method of struct return as our 2.95.x */
+-#undef  DEFAULT_PCC_STRUCT_RETURN
+-#define DEFAULT_PCC_STRUCT_RETURN 1
+-
+-#undef DBX_DEBUGGING_INFO
+-#define DBX_DEBUGGING_INFO 1
+-
+-#undef DWARF2_DEBUGGING_INFO
+-#define DWARF2_DEBUGGING_INFO 1
+-
+-#undef PREFERRED_DEBUGGING_TYPE
+-#define PREFERRED_DEBUGGING_TYPE DBX_DEBUG
+-
+-#undef DWARF2_UNWIND_INFO
+-#define DWARF2_UNWIND_INFO 1
+-
+-#ifdef TARGET_BASEREL
+-#undef USE_TM_CLONE_REGISTRY
+-#define USE_TM_CLONE_REGISTRY 0
+-#endif
+-
+-#undef  WCHAR_TYPE
+-#define WCHAR_TYPE "int"
+-
+-#undef  WCHAR_TYPE_SIZE
+-#define WCHAR_TYPE_SIZE 32
+-
+-
+-#define IS_MCLIB(__MCL__) \
+-  (strcmp(morphos_mclib_name, __MCL__) == 0)
+-
+-#undef TARGET_OS_CPP_BUILTINS
+-#define TARGET_OS_CPP_BUILTINS()                \
+-  do                                            \
+-    {                                           \
+-      builtin_define_std ("__PPC__");           \
+-      builtin_define_std ("__powerpc__");       \
+-      builtin_define_std ("__MORPHOS__");       \
+-      builtin_define_std ("__morphos__");       \
+-      builtin_define_std ("AMIGA");             \
+-      builtin_define_std ("_AMIGA");            \
+-      builtin_define_std ("amigaos");           \
+-      builtin_define_std ("__amigaos__");       \
+-      builtin_assert ("cpu=powerpc");           \
+-      builtin_assert ("machine=powerpc");       \
+-      builtin_assert ("system=morphos");        \
+-      if ( !morphos_mclib_name || IS_MCLIB("ixemul")) \
+-        {                                       \
+-          builtin_define_std ("ixemul");        \
+-         builtin_define_std ("__ixemul");      \
+-          builtin_define_std ("__ixemul__");    \
+-        }                                       \
+-      else if (IS_MCLIB("libnix"))              \
+-        {                                       \
+-          builtin_define_std ("libnix");        \
+-          builtin_define_std ("__libnix");      \
+-          builtin_define_std ("__libnix__");    \
+-        }                                       \
+-      else if (IS_MCLIB("newlib"))              \
+-        {                                       \
+-          builtin_define_std ("newlib");        \
+-          builtin_define_std ("__newlib");      \
+-         builtin_define_std ("__newlib__");    \
+-        }                                       \
+-     builtin_define ("__saveds=__attribute__((__saveds__))");    \
+-      TARGET_OS_SYSV_CPP_BUILTINS ();           \
+-    }                                           \
+-  while (0)
+-
+-#undef  CPP_SPEC
+-#define CPP_SPEC "%{posix: -D_POSIX_SOURCE} %(cpp_os_default)"
+-
+-#undef CC1_SPEC
+-#define        CC1_SPEC "%{G*} %(cc1_cpu)" \
+-"%{msdata: -msdata=default} \
+-%{mno-sdata: -msdata=none} \
+-%{!mbss-plt: %{!msecure-plt: %(cc1_secure_plt_default)}} \
+-%{profile: -p} \
+-%{faltivec:-maltivec -include altivec.h} %{fno-altivec:-mno-altivec} \
+-%<faltivec %<fno-altivec \
+-%{vec:-maltivec -include altivec.h} %{fno-vec:-mno-altivec} \
+-%<fvec %<fno-vec "
+-
+-#undef  NATIVE_SYSTEM_HEADER_DIR
+-//#define NATIVE_SYSTEM_HEADER_DIR     "/include"
+-
+-#undef  LOCAL_INCLUDE_DIR
+-#define LOCAL_INCLUDE_DIR        "/usr/include"
+-
+-#undef  OSINCLUDE_DIR
+-#define OSINCLUDE_DIR       "/os-include"
+-
+-#define SUB3TARGET_OVERRIDE_OPTIONS  \
+-do                                   \
+-{                                    \
+-  if (TARGET_ALTIVEC)                \
+-  {                                  \
+-    rs6000_altivec_abi = 1;          \
+-    TARGET_ALTIVEC_VRSAVE = 1;       \
+-  }                                  \
+-  if (TARGET_RESIDENT)               \
+-  {                                  \
+-    target_flags |= MASK_BASEREL;    \
+-  }                                  \
+-} while(0)
+-
+-/* We can't use 'bl' from .init/.fini to .text, so use a trampoline. */
+-#define CRT_CALL_STATIC_FUNCTION(SECTION_OP, FUNC) \
+-static void __attribute__((__used__))              \
+-call_ ## FUNC (void) {                             \
+-  asm(SECTION_OP "\n"                              \
+-      "lis 11," #FUNC "@ha\n"                      \
+-      "addi 11,11," #FUNC "@l\n"                   \
+-      "mtctr 11\n"                                 \
+-      "bctrl\n"                                    \
+-      TEXT_SECTION_ASM_OP); }
+-
+-#undef ASM_OUTPUT_ALIGNED_DECL_LOCAL
+-#define        ASM_OUTPUT_ALIGNED_DECL_LOCAL(FILE, DECL, NAME, SIZE, ALIGN)    \
+-do {                                                                   \
+-  if ((TARGET_BASEREL) && TREE_READONLY (DECL)) \
+-    { \
+-      switch_to_section (readonly_data_section); \
+-      ASM_OUTPUT_ALIGN (FILE, exact_log2 (ALIGN / BITS_PER_UNIT));     \
+-      ASM_OUTPUT_LABEL (FILE, NAME);                                   \
+-      ASM_OUTPUT_SKIP (FILE, SIZE);                                    \
+-      if (!flag_inhibit_size_directive && (SIZE) > 0)                  \
+-       ASM_OUTPUT_SIZE_DIRECTIVE (FILE, NAME, SIZE);                   \
+-    } \
+-  else if ((DECL) && rs6000_elf_in_small_data_p (DECL))                        \
+-    {                                                                  \
+-      switch_to_section (sbss_section);                                        \
+-      ASM_OUTPUT_ALIGN (FILE, exact_log2 (ALIGN / BITS_PER_UNIT));     \
+-      ASM_OUTPUT_LABEL (FILE, NAME);                                   \
+-      ASM_OUTPUT_SKIP (FILE, SIZE);                                    \
+-      if (!flag_inhibit_size_directive && (SIZE) > 0)                  \
+-       ASM_OUTPUT_SIZE_DIRECTIVE (FILE, NAME, SIZE);                   \
+-    }                                                                  \
+-  else                                                                 \
+-    {                                                                  \
+-      fprintf (FILE, "%s", LCOMM_ASM_OP);                              \
+-      assemble_name ((FILE), (NAME));                                  \
+-      fprintf ((FILE), "," HOST_WIDE_INT_PRINT_UNSIGNED ",%u\n",         \
+-              (SIZE), (ALIGN) / BITS_PER_UNIT);                        \
+-    }                                                                  \
+-  ASM_OUTPUT_TYPE_DIRECTIVE (FILE, NAME, "object");                    \
+-} while (0)
+-
+-#undef ASM_OUTPUT_ALIGNED_BSS
+-#define ASM_OUTPUT_ALIGNED_BSS(FILE, DECL, NAME, SIZE, ALIGN)          \
+-do {                                                                   \
+-  ASM_OUTPUT_ALIGNED_DECL_LOCAL (FILE, DECL, NAME, SIZE, ALIGN);       \
+-} while (0)
+-
+-#undef  ASM_OUTPUT_ALIGNED_DECL_COMMON
+-#define ASM_OUTPUT_ALIGNED_DECL_COMMON(FILE, DECL, NAME, SIZE, ALIGN)          \
+-  do                                                                   \
+-    {                                                                  \
+-      if((TARGET_BASEREL) && TREE_READONLY (DECL)) \
+-        fprintf ((FILE), "%s", READONLY_DATA_SECTION_ASM_OP );                         \
+-      else \
+-        fprintf ((FILE), "%s", COMMON_ASM_OP);                         \
+-      assemble_name ((FILE), (NAME));                                  \
+-      fprintf ((FILE), "," HOST_WIDE_INT_PRINT_UNSIGNED ",%u\n",         \
+-              (SIZE), (ALIGN) / BITS_PER_UNIT);                        \
+-    }                                                                  \
+-  while (0)
+-
+-/* C library */
+-#define CPP_MORPHOS_DEFAULT_SPEC       "%{mclib=default|!mclib=*:%<mclib=default -mclib=ixemul} %(cpp_ixemul)"
+-#define LINK_MORPHOS_DEFAULT_SPEC      "%(link_ixemul)"
+-#define STARTFILE_MORPHOS_DEFAULT_SPEC "%(startfile_ixemul)"
+-#define ENDFILE_MORPHOS_DEFAULT_SPEC   "%(endfile_ixemul)"
+-
+-/* ... ixemul */
+-#define CPP_IXEMUL_SPEC       "-idirafter /gg/include"
+-#define LINK_IXEMUL_SPEC      "--flavor=ixemul"
+-#define STARTFILE_IXEMUL_SPEC "%{mbaserel32:%{!mresident32:lcrt0i.o%s}} %{mresident32:scrt0i.o%s} %{!mresident32:%{!mbaserel32:crt0i.o%s}} ecrti.o%s crtbegin.o%s"
+-#define ENDFILE_IXEMUL_SPEC   "crtend.o%s ecrtn.o%s"
+-
+-/* ... libnix */
+-#define CPP_LIBNIX_SPEC       "-idirafter /gg/includestd -idirafter /gg/include"
+-#define LINK_LIBNIX_SPEC      "--flavor=libnix"
+-#define STARTFILE_LIBNIX_SPEC "%{mbaserel32:%{!mresident32:libnix/lcrt0i.o%s}} %{mresident32:libnix/scrt0i.o%s} %{!mresident32:%{!mbaserel32:libnix/crt0i.o%s}} ecrti.o%s crtbegin.o%s"
+-#define ENDFILE_LIBNIX_SPEC   "crtend.o%s ecrtn.o%s"
+-
+-/* ... newlib */
+-#define CPP_NEWLIB_SPEC       "-isystem /gg/include-newlib -isystem /gg/includenl -isystem /gg/usr/include-newlib"
+-#define LINK_NEWLIB_SPEC      "--flavor=newlib"
+-#define STARTFILE_NEWLIB_SPEC "%{mbaserel32:%{!mresident32:newlib/lcrt0i.o%s}} %{mresident32:newlib/scrt0i.o%s} %{!mresident32:%{!mbaserel32:newlib/crt0i.o%s}} ecrti.o%s crtbegin.o%s"
+-#define ENDFILE_NEWLIB_SPEC   "crtend.o%s ecrtn.o%s"
+-
+-/* ... general */
+-#undef  CPP_OS_DEFAULT_SPEC
+-#define CPP_OS_DEFAULT_SPEC " \
+-%{mbaserel32: %{msdata|msdata=default|msdata=sysv: %e-mbaserel32 and -msdata are not compatible}} \
+-%{mclib=ixemul: %(cpp_ixemul); \
+-mclib=libnix: %(cpp_libnix); \
+-mclib=newlib: %(cpp_newlib); \
+-mclib=default|!mclib=*: %{mclib=default|!nostdinc: %(cpp_morphos_default)}; \
+-: %eInvalid mclib}"
+-
+-
+-#undef LINK_SPEC
+-#define LINK_SPEC "\
+---defsym __abox__=1 -Bstatic \
+-%{h*} %{v:-V} %{G*} \
+-%{Wl,*:%*} %{YP,*} %{R*} \
+-%{Qy:} %{!Qn:-Qy} \
+-%{mbaserel32: %{msdata|msdata=default|msdata=sysv: %e-mbaserel32 and -msdata are not compatible}} \
+-%{mbaserel32: %{!mresident32:-m morphos_baserel --flavor=libb32}} %{mresident32:-m morphos_baserel --datadata-reloc --flavor=libb32} \
+-%{mclib=ixemul: %(link_ixemul); \
+-mclib=libnix: %(link_libnix); \
+-mclib=newlib: %(link_newlib); \
+-mclib=default|!mclib=*: %(link_morphos_default); \
+-: %eInvalid mclib}"
+-
+-#undef STARTFILE_SPEC
+-#define STARTFILE_SPEC "\
+-%{mclib=ixemul: %(startfile_ixemul); \
+-mclib=libnix: %(startfile_libnix); \
+-mclib=newlib: %(startfile_newlib); \
+-mclib=default|!mclib=*: %(startfile_morphos_default); \
+-: %eInvalid mclib}"
+-
+-#undef ENDFILE_SPEC
+-#define ENDFILE_SPEC "\
+-%{mclib=ixemul: %(endfile_ixemul); \
+-mclib=libnix: %(endfile_libnix); \
+-mclib=newlib: %(endfile_newlib); \
+-mclib=default|!mclib=*: %(endfile_morphos_default); \
+-: %eInvalid mclib}"
+-
+-
+-#undef LIB_SPEC
+-#define LIB_SPEC "%{!nostdlib: -L/gg/lib -L/gg/usr/lib} --start-group -lc -labox -laboxstubs -lsavl %{mclib=libnix: -lauto} --end-group"
+-
+-#undef SUBTARGET_EXTRA_SPECS
+-#define SUBTARGET_EXTRA_SPECS \
+-  {"cpp_os_default", CPP_OS_DEFAULT_SPEC}, \
+-  /* default C runtime */ \
+-  {"cpp_morphos_default", CPP_MORPHOS_DEFAULT_SPEC}, \
+-  {"link_morphos_default", LINK_MORPHOS_DEFAULT_SPEC}, \
+-  {"startfile_morphos_default", STARTFILE_MORPHOS_DEFAULT_SPEC}, \
+-  {"endfile_morphos_default", ENDFILE_MORPHOS_DEFAULT_SPEC}, \
+-  /* ixemul */ \
+-  {"cpp_ixemul", CPP_IXEMUL_SPEC}, \
+-  {"link_ixemul", LINK_IXEMUL_SPEC}, \
+-  {"startfile_ixemul", STARTFILE_IXEMUL_SPEC}, \
+-  {"endfile_ixemul", ENDFILE_IXEMUL_SPEC}, \
+-  /* libnix */ \
+-  {"cpp_libnix", CPP_LIBNIX_SPEC}, \
+-  {"link_libnix", LINK_LIBNIX_SPEC}, \
+-  {"startfile_libnix", STARTFILE_LIBNIX_SPEC}, \
+-  {"endfile_libnix", ENDFILE_LIBNIX_SPEC}, \
+-  /* newlib */ \
+-  {"cpp_newlib", CPP_NEWLIB_SPEC}, \
+-  {"link_newlib", LINK_NEWLIB_SPEC}, \
+-  {"startfile_newlib", STARTFILE_NEWLIB_SPEC}, \
+-  {"endfile_newlib", ENDFILE_NEWLIB_SPEC},
+-
+-/* MorphOS specific attributes */
+-#if 1
+-#define SUBTARGET_ATTRIBUTE_TABLE \
+-  { "saveds", 0, 0, false, true, true, false, morphos_handle_saveds_attribute, NULL }
+-
+-
+-/* Data-Data reloc name */
+-#define DATA_DATA_RELOC "drel"
+-
+-/* MorphOS symbol-ref flags */
+-#define SYMBOL_FLAG_MORPHOS_BASEREL (SYMBOL_FLAG_MACH_DEP << 0)
+-#define SYMBOL_REF_MORPHOS_BASEREL_P(RTX) \
+-  (GET_CODE (RTX) == SYMBOL_REF && ((SYMBOL_REF_FLAGS (RTX) & SYMBOL_FLAG_MORPHOS_BASEREL) != 0))
+-
+-
+-/* Do not try to mix normal/baserel32 pch files */
+-#undef TARGET_CHECK_PCH_TARGET_FLAGS
+-#define TARGET_CHECK_PCH_TARGET_FLAGS morphos_check_pch_target_flags
+-
+-/* Do not use anchors for brel ref objects */
+-#undef TARGET_USE_ANCHORS_FOR_SYMBOL_P
+-#define TARGET_USE_ANCHORS_FOR_SYMBOL_P morphos_use_anchors_for_symbol_p
+-#endif
+-
+-/* We always use gas */
+-#undef TARGET_GAS
+-#define TARGET_GAS 1
+-
+-/* Override TLS support to false */
+-#undef HAVE_AS_TLS
+-#define HAVE_AS_TLS 0
+-
+-/* Use morphos.opt */
+-extern const char *morphos_mclib_name;
+-#define TARGET_USES_MORPHOS_OPT 1
+diff -ruN a/gcc/config/rs6000/morphos.opt b/gcc/config/rs6000/morphos.opt
+--- a/gcc/config/rs6000/morphos.opt	2026-12-17 02:37:11.958556056 +0100
++++ b/gcc/config/rs6000/morphos.opt	1970-01-01 01:00:00.000000000 +0100
+@@ -1,25 +0,0 @@
+-;
+-
+-mclib=
+-Target RejectNegative Joined
+-Select C library to use
+-
+-mbaserel32
+-Target Report RejectNegative Mask(BASEREL)
+-Generate 32-bits relative data access
+-
+-mresident32
+-Target Report Var(TARGET_RESIDENT)
+-Generate reentrant executable
+-
+-noixemul
+-Target RejectNegative Alias(mclib=, libnix)
+-
+-faltivec
+-Driver
+-
+-fvec
+-Driver
+-
+-Waltivec-long-deprecated
+-Driver Alias(mwarn-altivec-long)
+diff -ruN a/gcc/config/rs6000/t-morphos b/gcc/config/rs6000/t-morphos
+--- a/gcc/config/rs6000/t-morphos	2026-12-17 02:37:11.961328610 +0100
++++ b/gcc/config/rs6000/t-morphos	1970-01-01 01:00:00.000000000 +0100
+@@ -1,34 +0,0 @@
+-MULTILIB_OPTIONS      = mbaserel32 mclib=libnix
+-MULTILIB_DIRNAMES     = libb32 libnix
+-MULTILIB_MATCHES      = mbaserel32=mresident32
+-MULTILIB_EXTRA_OPTS   = mstrict-align
+-
+-EXTRA_MULTILIB_PARTS  = crtbegin$(objext) crtend$(objext) ecrti$(objext) ecrtn$(objext) ncrti$(objext) ncrtn$(objext)
+-
+-LIBGCC                = stmp-multilib
+-INSTALL_LIBGCC        = install-multilib
+-
+-TARGET_LIBGCC2_CFLAGS = 
+-CRTSTUFF_T_CFLAGS     = -msdata=none -mstrict-align
+-
+-# We want fine grained libraries, so use the new code to build the
+-# floating point emulation libraries.
+-FPBIT = fp-bit.c
+-DPBIT = dp-bit.c
+-
+-# Extra
+-morphos.o: $(srcdir)/config/rs6000/morphos.c $(srcdir)/config/rs6000/morphos-protos.h $(CONFIG_H)
+-	$(COMPILE) $<
+-
+-NATIVE_SYSTEM_HEADER_DIR = /include
+-
+-# Don't run fixinclude
+-STMP_FIXINC = stmp-sdefixinc
+-stmp-sdefixinc: gsyslimits.h
+-	rm -rf include; mkdir include
+-	chmod a+rx include
+-	rm -f include/syslimits.h
+-	cp $(srcdir)/gsyslimits.h include/syslimits.h
+-	chmod a+r include/syslimits.h
+-	$(STAMP) stmp-sdefixinc
+-
+diff -ruN a/gcc/config/rs6000/t-warpos b/gcc/config/rs6000/t-warpos
+--- a/gcc/config/rs6000/t-warpos	1970-01-01 01:00:00.000000000 +0100
++++ b/gcc/config/rs6000/t-warpos	2026-12-17 02:37:11.979681464 +0100
+@@ -0,0 +1,34 @@
++MULTILIB_OPTIONS      = mbaserel32 mclib=libnix
++MULTILIB_DIRNAMES     = libb32 libnix
++MULTILIB_MATCHES      = mbaserel32=mresident32
++MULTILIB_EXTRA_OPTS   = mstrict-align
++
++EXTRA_MULTILIB_PARTS  = crtbegin$(objext) crtend$(objext) ecrti$(objext) ecrtn$(objext) ncrti$(objext) ncrtn$(objext)
++
++LIBGCC                = stmp-multilib
++INSTALL_LIBGCC        = install-multilib
++
++TARGET_LIBGCC2_CFLAGS = 
++CRTSTUFF_T_CFLAGS     = -msdata=none -mstrict-align
++
++# We want fine grained libraries, so use the new code to build the
++# floating point emulation libraries.
++FPBIT = fp-bit.c
++DPBIT = dp-bit.c
++
++# Extra
++warpos.o: $(srcdir)/config/rs6000/warpos.c $(srcdir)/config/rs6000/warpos-protos.h $(CONFIG_H)
++	$(COMPILE) $<
++
++NATIVE_SYSTEM_HEADER_DIR = /include
++
++# Don't run fixinclude
++STMP_FIXINC = stmp-sdefixinc
++stmp-sdefixinc: gsyslimits.h
++	rm -rf include; mkdir include
++	chmod a+rx include
++	rm -f include/syslimits.h
++	cp $(srcdir)/gsyslimits.h include/syslimits.h
++	chmod a+r include/syslimits.h
++	$(STAMP) stmp-sdefixinc
++
+diff -ruN a/gcc/config/rs6000/warpos-protos.h b/gcc/config/rs6000/warpos-protos.h
+--- a/gcc/config/rs6000/warpos-protos.h	1970-01-01 01:00:00.000000000 +0100
++++ b/gcc/config/rs6000/warpos-protos.h	2026-12-17 02:37:11.974538272 +0100
+@@ -0,0 +1,21 @@
++#ifndef GCC_MORPHOS_PROTOS_H
++#define GCC_MORPHOS_PROTOS_H
++
++extern const char *morphos_check_pch_target_flags (int old_flags);
++
++#ifdef RTX_CODE
++
++extern rtx morphos_legitimize_baserel_address(rtx);
++extern rtx morphos_legitimize_baserel_address_in_place(rtx, rtx);
++extern bool morphos_baserel_operand(rtx);
++extern bool morphos_baserel_referenced_p (rtx);
++extern bool morphos_use_anchors_for_symbol_p (const_rtx);
++
++#ifdef TREE_CODE
++extern int morphos_not_baserel_tree_p(tree);
++extern tree morphos_handle_saveds_attribute (tree *, tree, tree, int, bool*);
++#endif /* TREE_CODE */
++
++#endif /* RTX_CODE */
++
++#endif /* GCC_MORPHOS_PROTOS_H */
+diff -ruN a/gcc/config/rs6000/warpos-stdint.h b/gcc/config/rs6000/warpos-stdint.h
+--- a/gcc/config/rs6000/warpos-stdint.h	1970-01-01 01:00:00.000000000 +0100
++++ b/gcc/config/rs6000/warpos-stdint.h	2026-12-17 02:37:11.971813794 +0100
+@@ -0,0 +1,51 @@
++/* Definitions for <stdint.h> types on systems using AIX.
++   Copyright (C) 2009-2018 Free Software Foundation, Inc.
++
++This file is part of GCC.
++
++GCC is free software; you can redistribute it and/or modify
++it under the terms of the GNU General Public License as published by
++the Free Software Foundation; either version 3, or (at your option)
++any later version.
++
++GCC is distributed in the hope that it will be useful,
++but WITHOUT ANY WARRANTY; without even the implied warranty of
++MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++GNU General Public License for more details.
++
++You should have received a copy of the GNU General Public License
++along with GCC; see the file COPYING3.  If not see
++<http://www.gnu.org/licenses/>.  */
++
++#define SIG_ATOMIC_TYPE "int"
++
++#define INT8_TYPE "signed char"
++#define INT16_TYPE "short int"
++#define INT32_TYPE "int"
++#define INT64_TYPE (LONG_TYPE_SIZE == 64 ? "long int" : "long long int")
++#define UINT8_TYPE "unsigned char"
++#define UINT16_TYPE "short unsigned int"
++#define UINT32_TYPE "unsigned int"
++#define UINT64_TYPE (LONG_TYPE_SIZE == 64 ? "long unsigned int" : "long long unsigned int")
++
++#define INT_LEAST8_TYPE "signed char"
++#define INT_LEAST16_TYPE "short int"
++#define INT_LEAST32_TYPE "int"
++#define INT_LEAST64_TYPE (LONG_TYPE_SIZE == 64 ? "long int" : "long long int")
++#define UINT_LEAST8_TYPE "unsigned char"
++#define UINT_LEAST16_TYPE "short unsigned int"
++#define UINT_LEAST32_TYPE "unsigned int"
++#define UINT_LEAST64_TYPE (LONG_TYPE_SIZE == 64 ? "long unsigned int" : "long long unsigned int")
++
++#define INT_FAST8_TYPE "signed char"
++#define INT_FAST16_TYPE "short int"
++#define INT_FAST32_TYPE "int"
++#define INT_FAST64_TYPE (LONG_TYPE_SIZE == 64 ? "long int" : "long long int")
++#define UINT_FAST8_TYPE "unsigned char"
++#define UINT_FAST16_TYPE "short unsigned int"
++#define UINT_FAST32_TYPE "unsigned int"
++#define UINT_FAST64_TYPE (LONG_TYPE_SIZE == 64 ? "long unsigned int" : "long long unsigned int")
++
++#define INTPTR_TYPE "long int"
++#define UINTPTR_TYPE "long unsigned int"
++
+diff -ruN a/gcc/config/rs6000/warpos.c b/gcc/config/rs6000/warpos.c
+--- a/gcc/config/rs6000/warpos.c	1970-01-01 01:00:00.000000000 +0100
++++ b/gcc/config/rs6000/warpos.c	2026-12-17 02:37:11.982270924 +0100
+@@ -0,0 +1,195 @@
++#include "config.h"
++#include "system.h"
++#include "coretypes.h"
++#include "tm.h"
++#include "rtl.h"
++#include "regs.h"
++#include "hard-reg-set.h"
++#include "insn-config.h"
++#include "conditions.h"
++#include "insn-flags.h"
++#include "output.h"
++#include "insn-attr.h"
++#include "flags.h"
++#include "hash-set.h"
++#include "machmode.h"
++#include "vec.h"
++#include "double-int.h"
++#include "input.h"
++#include "alias.h"
++#include "symtab.h"
++#include "wide-int.h"
++#include "inchash.h"
++#include "tree.h"
++#include "cgraph.h"
++#include "fold-const.h"
++#include "stringpool.h"
++#include "varasm.h"
++#include "stor-layout.h"
++#include "hashtab.h"
++#include "function.h"
++#include "statistics.h"
++#include "real.h"
++#include "fixed-value.h"
++#include "expmed.h"
++#include "dojump.h"
++#include "explow.h"
++#include "calls.h"
++//#include "emit-rtl.h"
++#include "stmt.h"
++#include "expr.h"
++#include "reload.h"
++#include "ggc.h"
++#include "langhooks.h"
++#include "target.h"
++#include "tm_p.h"
++#include "diagnostic-core.h"
++#include "toplev.h"
++#include "dominance.h"
++#include "cfg.h"
++#include "cfgrtl.h"
++#include "cfganal.h"
++#include "lcm.h"
++#include "cfgbuild.h"
++#include "cfgcleanup.h"
++#include "predict.h"
++#include "basic-block.h"
++#include "bitmap.h"
++#include "df.h"
++#include "debug.h"
++#include "obstack.h"
++#include "hash-table.h"
++#include "tree-ssa-alias.h"
++#include "internal-fn.h"
++#include "gimple-fold.h"
++#include "tree-eh.h"
++#include "gimple-expr.h"
++#include "is-a.h"
++#include "gimple.h"
++#include "gimplify.h"
++#include "hash-map.h"
++#include "plugin-api.h"
++#include "ipa-ref.h"
++#include "cgraph.h"
++#include "lto-streamer.h"
++#include "lto-section-names.h"
++#include "rtl-iter.h"
++//#include "c-tree.h"
++#include "attribs.h"
++
++/* mclib */
++//const char *morphos_mclib_name = (char *)0;
++
++#define STACKSIZE 2097152
++#define str(s) #s
++#define sstr(s) str(s)
++asm("\n"
++"        .section \".rodata\"\n"
++"        .align  2\n"
++"        .globl  __stack\n"
++"        .ascii  \"StCk\"\n"        /* Magic cookie */
++"__stack:\n"
++"        .long   " sstr(STACKSIZE) "\n"
++"        .ascii  \"sTcK\"\n"        /* Magic cookie */
++"        .section \".text\"\n"
++"        .align  2\n"
++);
++
++/* mbaserel32 */
++rtx morphos_legitimize_baserel_address(rtx addr)
++{
++	rtx dest = gen_reg_rtx (Pmode);
++    
++	emit_insn (gen_elf_base_high (dest, gen_rtx_REG (Pmode, 13), addr));
++	emit_insn (gen_elf_base_low (dest, dest, addr));
++
++	return dest;
++}
++
++rtx morphos_legitimize_baserel_address_in_place(rtx addr, rtx dest)
++{
++	emit_insn (gen_elf_base_high (dest, gen_rtx_REG (Pmode, 13), addr));
++	emit_insn (gen_elf_base_low (dest, dest, addr));
++
++	return dest;
++}
++
++bool morphos_baserel_operand(rtx x)
++{
++   if (TARGET_BASEREL)
++	{
++		if (GET_CODE(x) == SYMBOL_REF)
++			return SYMBOL_REF_MORPHOS_BASEREL_P(x);
++		else if (GET_CODE(x) == CONST
++					&& GET_CODE(XEXP(x, 0)) == PLUS
++					&& GET_CODE(XEXP(XEXP(x, 0), 0)) == SYMBOL_REF
++					&& GET_CODE(XEXP(XEXP(x, 0), 1)) == CONST_INT)
++						return morphos_baserel_operand(XEXP(XEXP(x, 0), 0));
++		else if (GET_CODE(x) == LO_SUM)
++						return morphos_baserel_operand(XEXP(x, 1));
++	}
++
++	return false;
++}
++
++
++#if 0
++static int
++morphos_baserel_symbol_ref_1 (rtx *x, void *data ATTRIBUTE_UNUSED)
++{
++  return SYMBOL_REF_MORPHOS_BASEREL_P (*x);
++}
++
++
++bool morphos_baserel_referenced_p (rtx x)
++{
++  if (!TARGET_BASEREL)
++    return false;
++
++  return for_each_rtx (&x, &morphos_baserel_symbol_ref_1, 0);
++}
++#else
++bool morphos_baserel_referenced_p (rtx x)
++{
++	subrtx_iterator::array_type array;
++
++	if (!TARGET_BASEREL)
++	  return false;
++
++	FOR_EACH_SUBRTX (iter, array, x, NONCONST /* <= not sure about this one */)
++	{
++		if (SYMBOL_REF_MORPHOS_BASEREL_P(*iter))
++			return true;
++	}
++ 
++	return false;
++}
++#endif
++
++tree morphos_handle_saveds_attribute(tree *node, tree name, tree args ATTRIBUTE_UNUSED, int flags ATTRIBUTE_UNUSED, bool *no_add_attrs)
++{
++	if (TREE_CODE (*node) != FUNCTION_TYPE
++		&& TREE_CODE (*node) != FIELD_DECL
++		&& TREE_CODE (*node) != TYPE_DECL)
++	{
++		warning (OPT_Wattributes, "%qE attribute only applies to functions", name);
++		*no_add_attrs = true;
++	}
++
++  return NULL_TREE;
++}
++
++bool morphos_use_anchors_for_symbol_p (const_rtx symbol)
++{
++	if (TARGET_BASEREL && SYMBOL_REF_MORPHOS_BASEREL_P(symbol))
++		return false;
++	else
++		return default_use_anchors_for_symbol_p (symbol);
++}
++
++const char *morphos_check_pch_target_flags (int old_flags)
++{
++	if ((old_flags ^ target_flags) & MASK_BASEREL)
++		return "created and used with different setting -mbaserel32";
++	return NULL;
++}
+diff -ruN a/gcc/config/rs6000/warpos.h b/gcc/config/rs6000/warpos.h
+--- a/gcc/config/rs6000/warpos.h	1970-01-01 01:00:00.000000000 +0100
++++ b/gcc/config/rs6000/warpos.h	2026-12-17 02:37:11.969008283 +0100
+@@ -0,0 +1,309 @@
++#undef  MD_EXEC_PREFIX
++#undef  MD_STARTFILE_PREFIX
++
++#undef  PROCESSOR_DEFAULT
++#define PROCESSOR_DEFAULT PROCESSOR_PPC604e
++
++#undef  DEFAULT_ABI
++#define DEFAULT_ABI ABI_V4
++
++#undef  TARGET_DEFAULT
++#define TARGET_DEFAULT 0
++
++/* Put jump tables in .text to save some relocations */
++#undef  JUMP_TABLES_IN_TEXT_SECTION
++#define JUMP_TABLES_IN_TEXT_SECTION 1
++
++#undef EH_FRAME_THROUGH_COLLECT2
++#define EH_FRAME_THROUGH_COLLECT2 1
++
++/* We don't care about compatibility in this case as ABI from 2.95.x is not compatible anyway */
++#undef  DEFAULT_VTABLE_THUNKS
++#define DEFAULT_VTABLE_THUNKS 1
++
++/* Use same method of struct return as our 2.95.x */
++#undef  DEFAULT_PCC_STRUCT_RETURN
++#define DEFAULT_PCC_STRUCT_RETURN 1
++
++#undef DBX_DEBUGGING_INFO
++#define DBX_DEBUGGING_INFO 1
++
++#undef DWARF2_DEBUGGING_INFO
++#define DWARF2_DEBUGGING_INFO 1
++
++#undef PREFERRED_DEBUGGING_TYPE
++#define PREFERRED_DEBUGGING_TYPE DBX_DEBUG
++
++#undef DWARF2_UNWIND_INFO
++#define DWARF2_UNWIND_INFO 1
++
++#ifdef TARGET_BASEREL
++#undef USE_TM_CLONE_REGISTRY
++#define USE_TM_CLONE_REGISTRY 0
++#endif
++
++#undef  WCHAR_TYPE
++#define WCHAR_TYPE "int"
++
++#undef  WCHAR_TYPE_SIZE
++#define WCHAR_TYPE_SIZE 32
++
++
++#define IS_MCLIB(__MCL__) \
++  (strcmp(morphos_mclib_name, __MCL__) == 0)
++
++#undef TARGET_OS_CPP_BUILTINS
++#define TARGET_OS_CPP_BUILTINS()                \
++  do                                            \
++    {                                           \
++      builtin_define_std ("__PPC__");           \
++      builtin_define_std ("__powerpc__");       \
++      builtin_define_std ("__WARPOS__");       \
++      builtin_define_std ("__warpos__");       \
++      builtin_define_std ("AMIGA");             \
++      builtin_define_std ("_AMIGA");            \
++      builtin_define_std ("amigaos");           \
++      builtin_define_std ("__amigaos__");       \
++      builtin_assert ("cpu=powerpc");           \
++      builtin_assert ("machine=powerpc");       \
++      builtin_assert ("system=warpos");        \
++      if ( !morphos_mclib_name || IS_MCLIB("ixemul")) \
++        {                                       \
++          builtin_define_std ("ixemul");        \
++         builtin_define_std ("__ixemul");      \
++          builtin_define_std ("__ixemul__");    \
++        }                                       \
++      else if (IS_MCLIB("libnix"))              \
++        {                                       \
++          builtin_define_std ("libnix");        \
++          builtin_define_std ("__libnix");      \
++          builtin_define_std ("__libnix__");    \
++        }                                       \
++      else if (IS_MCLIB("newlib"))              \
++        {                                       \
++          builtin_define_std ("newlib");        \
++          builtin_define_std ("__newlib");      \
++         builtin_define_std ("__newlib__");    \
++        }                                       \
++     builtin_define ("__saveds=__attribute__((__saveds__))");    \
++      TARGET_OS_SYSV_CPP_BUILTINS ();           \
++    }                                           \
++  while (0)
++
++#undef  CPP_SPEC
++#define CPP_SPEC "%{posix: -D_POSIX_SOURCE} %(cpp_os_default)"
++
++#undef CC1_SPEC
++#define        CC1_SPEC "%{G*} %(cc1_cpu)" \
++"%{msdata: -msdata=default} \
++%{mno-sdata: -msdata=none} \
++%{!mbss-plt: %{!msecure-plt: %(cc1_secure_plt_default)}} \
++%{profile: -p} \
++%{faltivec:-maltivec -include altivec.h} %{fno-altivec:-mno-altivec} \
++%<faltivec %<fno-altivec \
++%{vec:-maltivec -include altivec.h} %{fno-vec:-mno-altivec} \
++%<fvec %<fno-vec "
++
++#undef  NATIVE_SYSTEM_HEADER_DIR
++//#define NATIVE_SYSTEM_HEADER_DIR     "/include"
++
++#undef  LOCAL_INCLUDE_DIR
++#define LOCAL_INCLUDE_DIR        "/usr/include"
++
++#undef  OSINCLUDE_DIR
++#define OSINCLUDE_DIR       "/os-include"
++
++#define SUB3TARGET_OVERRIDE_OPTIONS  \
++do                                   \
++{                                    \
++  if (TARGET_ALTIVEC)                \
++  {                                  \
++    rs6000_altivec_abi = 1;          \
++    TARGET_ALTIVEC_VRSAVE = 1;       \
++  }                                  \
++  if (TARGET_RESIDENT)               \
++  {                                  \
++    target_flags |= MASK_BASEREL;    \
++  }                                  \
++} while(0)
++
++/* We can't use 'bl' from .init/.fini to .text, so use a trampoline. */
++#define CRT_CALL_STATIC_FUNCTION(SECTION_OP, FUNC) \
++static void __attribute__((__used__))              \
++call_ ## FUNC (void) {                             \
++  asm(SECTION_OP "\n"                              \
++      "lis 11," #FUNC "@ha\n"                      \
++      "addi 11,11," #FUNC "@l\n"                   \
++      "mtctr 11\n"                                 \
++      "bctrl\n"                                    \
++      TEXT_SECTION_ASM_OP); }
++
++#undef ASM_OUTPUT_ALIGNED_DECL_LOCAL
++#define        ASM_OUTPUT_ALIGNED_DECL_LOCAL(FILE, DECL, NAME, SIZE, ALIGN)    \
++do {                                                                   \
++  if ((TARGET_BASEREL) && TREE_READONLY (DECL)) \
++    { \
++      switch_to_section (readonly_data_section); \
++      ASM_OUTPUT_ALIGN (FILE, exact_log2 (ALIGN / BITS_PER_UNIT));     \
++      ASM_OUTPUT_LABEL (FILE, NAME);                                   \
++      ASM_OUTPUT_SKIP (FILE, SIZE);                                    \
++      if (!flag_inhibit_size_directive && (SIZE) > 0)                  \
++       ASM_OUTPUT_SIZE_DIRECTIVE (FILE, NAME, SIZE);                   \
++    } \
++  else if ((DECL) && rs6000_elf_in_small_data_p (DECL))                        \
++    {                                                                  \
++      switch_to_section (sbss_section);                                        \
++      ASM_OUTPUT_ALIGN (FILE, exact_log2 (ALIGN / BITS_PER_UNIT));     \
++      ASM_OUTPUT_LABEL (FILE, NAME);                                   \
++      ASM_OUTPUT_SKIP (FILE, SIZE);                                    \
++      if (!flag_inhibit_size_directive && (SIZE) > 0)                  \
++       ASM_OUTPUT_SIZE_DIRECTIVE (FILE, NAME, SIZE);                   \
++    }                                                                  \
++  else                                                                 \
++    {                                                                  \
++      fprintf (FILE, "%s", LCOMM_ASM_OP);                              \
++      assemble_name ((FILE), (NAME));                                  \
++      fprintf ((FILE), "," HOST_WIDE_INT_PRINT_UNSIGNED ",%u\n",         \
++              (SIZE), (ALIGN) / BITS_PER_UNIT);                        \
++    }                                                                  \
++  ASM_OUTPUT_TYPE_DIRECTIVE (FILE, NAME, "object");                    \
++} while (0)
++
++#undef ASM_OUTPUT_ALIGNED_BSS
++#define ASM_OUTPUT_ALIGNED_BSS(FILE, DECL, NAME, SIZE, ALIGN)          \
++do {                                                                   \
++  ASM_OUTPUT_ALIGNED_DECL_LOCAL (FILE, DECL, NAME, SIZE, ALIGN);       \
++} while (0)
++
++#undef  ASM_OUTPUT_ALIGNED_DECL_COMMON
++#define ASM_OUTPUT_ALIGNED_DECL_COMMON(FILE, DECL, NAME, SIZE, ALIGN)          \
++  do                                                                   \
++    {                                                                  \
++      if((TARGET_BASEREL) && TREE_READONLY (DECL)) \
++        fprintf ((FILE), "%s", READONLY_DATA_SECTION_ASM_OP );                         \
++      else \
++        fprintf ((FILE), "%s", COMMON_ASM_OP);                         \
++      assemble_name ((FILE), (NAME));                                  \
++      fprintf ((FILE), "," HOST_WIDE_INT_PRINT_UNSIGNED ",%u\n",         \
++              (SIZE), (ALIGN) / BITS_PER_UNIT);                        \
++    }                                                                  \
++  while (0)
++
++/* C library */
++
++/* ... ixemul */
++#define CPP_IXEMUL_SPEC       "-idirafter /gg/include"
++#define LINK_IXEMUL_SPEC      "--flavor=ixemul"
++#define STARTFILE_IXEMUL_SPEC "%{mbaserel32:%{!mresident32:lcrt0i.o%s}} %{mresident32:scrt0i.o%s} %{!mresident32:%{!mbaserel32:crt0i.o%s}} ecrti.o%s crtbegin.o%s"
++#define ENDFILE_IXEMUL_SPEC   "crtend.o%s ecrtn.o%s"
++
++/* ... libnix */
++#define CPP_LIBNIX_SPEC       "-idirafter /gg/includestd -idirafter /gg/include"
++#define LINK_LIBNIX_SPEC      "--flavor=libnix"
++#define STARTFILE_LIBNIX_SPEC "%{mbaserel32:%{!mresident32:libnix/lcrt0i.o%s}} %{mresident32:libnix/scrt0i.o%s} %{!mresident32:%{!mbaserel32:libnix/crt0i.o%s}} ecrti.o%s crtbegin.o%s"
++#define ENDFILE_LIBNIX_SPEC   "crtend.o%s ecrtn.o%s"
++
++/* ... newlib */
++#define CPP_NEWLIB_SPEC       "-isystem /gg/include-newlib -isystem /gg/includenl -isystem /gg/usr/include-newlib"
++#define LINK_NEWLIB_SPEC      "--flavor=newlib"
++#define STARTFILE_NEWLIB_SPEC "%{mbaserel32:%{!mresident32:newlib/lcrt0i.o%s}} %{mresident32:newlib/scrt0i.o%s} %{!mresident32:%{!mbaserel32:newlib/crt0i.o%s}} ecrti.o%s crtbegin.o%s"
++#define ENDFILE_NEWLIB_SPEC   "crtend.o%s ecrtn.o%s"
++
++/* ... general */
++#undef  CPP_OS_DEFAULT_SPEC
++#define CPP_OS_DEFAULT_SPEC "\
++-nostdinc \
++-I/gg/ppc-warpos/newlib/include \
++-I/gg/ppc-warpos/newlib/include/c++ \
++-I/gg/ppc-warpos/os-includeppc \
++-I/gg/ppc-warpos/include \
++-I/gg/ppc-warpos/include/sdl \
++-I/gg/ppc-warpos/netinclude \
++-I/gg/ppc-warpos/gcc-include \
++-D__PPC__ -DWARPUP -DNEWLIB"
++
++
++#undef LINK_SPEC
++#define LINK_SPEC "\
++-L/gg/ppc-warpos/newlib/lib/ -L/gg/ppc-warpos/lib/ -Bstatic \
++%{h*} %{v:-V} %{G*} \
++%{Wl,*:%*} %{YP,*} %{R*} \
++%{Qy:} %{!Qn:-Qy}"
++
++#undef STARTFILE_SPEC
++#define STARTFILE_SPEC "\
++/gg/ppc-warpos/lib/wosstart68k.o%s /gg/ppc-warpos/lib/startupwos.o%s"
++
++#undef ENDFILE_SPEC
++#define ENDFILE_SPEC "\
++/gg/ppc-warpos/lib/end.o%s"
++
++
++/* The hunk format cannot express a 16-bit relocation half, so everything must
++   be built -mrelocatable.  This is the built-in equivalent of the warpup spec
++   file's *self_spec:, and unlike a flag in CFLAGS a configure script cannot
++   discard it.  -mno-relocatable still opts out.  */
++#undef DRIVER_SELF_SPECS
++#define DRIVER_SELF_SPECS "%{!mrelocatable:%{!mno-relocatable:-mrelocatable}}"
++
++#undef LIBGCC_SPEC
++#define LIBGCC_SPEC "/gg/ppc-warpos/lib/libgccwos.a%s"
++
++#undef LIB_SPEC
++#define LIB_SPEC "%{!woslibs:-lgccwos -lm -lglosswos -lcwos -lglosswos -lgccwos} %{woslibs:-lSDL_mixer -lmad -lFLAC -lvorbisfile -lvorbis -logg -lmikmod -lSDL_ttf -lfreetype -lbz2 -lSDL_Image -ltiff -lpng -lz -ljpeg -lSDL -lm -lgccwos -lglosswos -lcwos -lglosswos}"
++
++#undef SUBTARGET_EXTRA_SPECS
++#define SUBTARGET_EXTRA_SPECS \
++  {"cpp_os_default", CPP_OS_DEFAULT_SPEC}, \
++  /* default C runtime */ \
++  /* ixemul */ \
++  {"cpp_ixemul", CPP_IXEMUL_SPEC}, \
++  {"link_ixemul", LINK_IXEMUL_SPEC}, \
++  {"startfile_ixemul", STARTFILE_IXEMUL_SPEC}, \
++  {"endfile_ixemul", ENDFILE_IXEMUL_SPEC}, \
++  /* libnix */ \
++  {"cpp_libnix", CPP_LIBNIX_SPEC}, \
++  {"link_libnix", LINK_LIBNIX_SPEC}, \
++  {"startfile_libnix", STARTFILE_LIBNIX_SPEC}, \
++  {"endfile_libnix", ENDFILE_LIBNIX_SPEC}, \
++  /* newlib */ \
++  {"cpp_newlib", CPP_NEWLIB_SPEC}, \
++  {"link_newlib", LINK_NEWLIB_SPEC}, \
++  {"startfile_newlib", STARTFILE_NEWLIB_SPEC}, \
++  {"endfile_newlib", ENDFILE_NEWLIB_SPEC},
++
++/* MorphOS specific attributes */
++#if 1
++#define SUBTARGET_ATTRIBUTE_TABLE \
++  { "saveds", 0, 0, false, true, true, false, morphos_handle_saveds_attribute, NULL }
++
++
++/* Data-Data reloc name */
++#define DATA_DATA_RELOC "drel"
++
++/* MorphOS symbol-ref flags */
++#define SYMBOL_FLAG_MORPHOS_BASEREL (SYMBOL_FLAG_MACH_DEP << 0)
++#define SYMBOL_REF_MORPHOS_BASEREL_P(RTX) \
++  (GET_CODE (RTX) == SYMBOL_REF && ((SYMBOL_REF_FLAGS (RTX) & SYMBOL_FLAG_MORPHOS_BASEREL) != 0))
++
++
++/* Do not try to mix normal/baserel32 pch files */
++#undef TARGET_CHECK_PCH_TARGET_FLAGS
++#define TARGET_CHECK_PCH_TARGET_FLAGS morphos_check_pch_target_flags
++
++/* Do not use anchors for brel ref objects */
++#undef TARGET_USE_ANCHORS_FOR_SYMBOL_P
++#define TARGET_USE_ANCHORS_FOR_SYMBOL_P morphos_use_anchors_for_symbol_p
++#endif
++
++/* We always use gas */
++#undef TARGET_GAS
++#define TARGET_GAS 1
++
++/* Override TLS support to false */
++#undef HAVE_AS_TLS
++#define HAVE_AS_TLS 0
++
++/* Use warpos.opt */
++extern const char *morphos_mclib_name;
++#define TARGET_USES_MORPHOS_OPT 1
+diff -ruN a/gcc/config/rs6000/warpos.opt b/gcc/config/rs6000/warpos.opt
+--- a/gcc/config/rs6000/warpos.opt	1970-01-01 01:00:00.000000000 +0100
++++ b/gcc/config/rs6000/warpos.opt	2026-12-17 02:37:11.977085424 +0100
+@@ -0,0 +1,25 @@
++;
++
++mclib=
++Target RejectNegative Joined
++Select C library to use
++
++mbaserel32
++Target Report RejectNegative Mask(BASEREL)
++Generate 32-bits relative data access
++
++mresident32
++Target Report Var(TARGET_RESIDENT)
++Generate reentrant executable
++
++noixemul
++Target RejectNegative Alias(mclib=, libnix)
++
++faltivec
++Driver
++
++fvec
++Driver
++
++Waltivec-long-deprecated
++Driver Alias(mwarn-altivec-long)
+diff -ruN a/gcc/config.gcc b/gcc/config.gcc
+--- a/gcc/config.gcc	2026-12-17 02:37:11.876998768 +0100
++++ b/gcc/config.gcc	2026-12-17 02:37:11.880214896 +0100
+@@ -2668,13 +2668,13 @@
+ 	extra_options="${extra_options} rs6000/sysv4.opt rs6000/linux64.opt"
+ 	tmake_file="${tmake_file} rs6000/t-fprules rs6000/t-rtems rs6000/t-ppccomm"
+ 	;;
+-powerpc-*-morphos*)
+-	tm_file="${tm_file} dbxelf.h elfos.h usegas.h rs6000/sysv4.h rs6000/morphos.h rs6000/morphos-stdint.h"
+-	tm_p_file="${tm_p_file} rs6000/morphos-protos.h"
+-	extra_options="${extra_options} rs6000/sysv4.opt rs6000/morphos.opt"
++powerpc-*-warpos*)
++	tm_file="${tm_file} dbxelf.h elfos.h usegas.h rs6000/sysv4.h rs6000/warpos.h rs6000/warpos-stdint.h"
++	tm_p_file="${tm_p_file} rs6000/warpos-protos.h"
++	extra_options="${extra_options} rs6000/sysv4.opt rs6000/warpos.opt"
+ 	extra_parts="crtbegin.o crtend.o"
+-	tmake_file="${tmake_file} t-dfprules rs6000/t-fprules rs6000/t-fprules-fpbit rs6000/t-ppcgas rs6000/t-ppcos rs6000/t-ppccomm rs6000/t-morphos"
+-	extra_objs="${extra_objs} morphos.o"
++	tmake_file="${tmake_file} t-dfprules rs6000/t-fprules rs6000/t-fprules-fpbit rs6000/t-ppcgas rs6000/t-ppcos rs6000/t-ppccomm rs6000/t-warpos"
++	extra_objs="${extra_objs} warpos.o"
+ 	use_gcc_tgmath=yes
+ 	;;
+ powerpc*-*-linux*)
+diff -ruN a/gcc/config.host b/gcc/config.host
+--- a/gcc/config.host	2026-12-17 02:37:11.885196293 +0100
++++ b/gcc/config.host	2026-12-17 02:37:11.886949901 +0100
+@@ -267,6 +267,10 @@
+     prefix=/gg
+     local_prefix=/gg
+     ;;
++  p*pc-*-warpos*)
++    prefix=/gg
++    local_prefix=/gg
++    ;;
+   rs6000-ibm-aix* | powerpc-ibm-aix*)
+     host_xmake_file="${host_xmake_file} rs6000/x-aix"
+     ;;
+diff -ruN a/gcc/configure b/gcc/configure
+--- a/gcc/configure	2026-12-17 02:37:11.890784586 +0100
++++ b/gcc/configure	2026-12-17 02:37:11.896378077 +0100
+@@ -11861,7 +11861,7 @@
+     target_thread_file='single'
+     ;;
+   aix | dce | lynx | mipssde | posix | rtems | \
+-  single | tpf | vxworks | win32 | morphos)
++  single | tpf | vxworks | win32 | warpos)
+     target_thread_file=${enable_threads}
+     ;;
+   *)
+diff -ruN a/gcc/configure.ac b/gcc/configure.ac
+--- a/gcc/configure.ac	2026-12-17 02:37:11.902288640 +0100
++++ b/gcc/configure.ac	2026-12-17 02:37:11.906388357 +0100
+@@ -1651,7 +1651,7 @@
+     target_thread_file='single'
+     ;;
+   aix | dce | lynx | mipssde | posix | rtems | \
+-  single | tpf | vxworks | win32 | morphos)
++  single | tpf | vxworks | win32 | warpos)
+     target_thread_file=${enable_threads}
+     ;;
+   *)
+diff -ruN a/libgcc/config.host b/libgcc/config.host
+--- a/libgcc/config.host	2026-12-17 02:37:11.909958009 +0100
++++ b/libgcc/config.host	2026-12-17 02:37:11.914693915 +0100
+@@ -1093,6 +1093,10 @@
+ 	tmake_file="${tmake_file} rs6000/t-ppccomm rs6000/t-savresfgpr rs6000/t-crtstuff t-crtstuff-pic t-fdpbit rs6000/t-gthr-warpos"
+ 	extra_parts="$extra_parts crtbegin.o crtend.o crtbeginS.o crtendS.o crtbeginT.o ecrti.o ecrtn.o ncrti.o ncrtn.o"
+ 	;;
++powerpc-*-warpos*)
++	tmake_file="${tmake_file} rs6000/t-ppccomm rs6000/t-savresfgpr rs6000/t-crtstuff t-crtstuff-pic t-fdpbit rs6000/t-gthr-warpos"
++	extra_parts="$extra_parts crtbegin.o crtend.o crtbeginS.o crtendS.o crtbeginT.o ecrti.o ecrtn.o ncrti.o ncrtn.o"
++	;;
+ powerpc-*-netbsd*)
+ 	tmake_file="$tmake_file rs6000/t-netbsd rs6000/t-crtstuff"
+ 	;;
+diff -ruN a/libgcc/configure b/libgcc/configure
+--- a/libgcc/configure	2026-12-17 02:37:11.917627378 +0100
++++ b/libgcc/configure	2026-12-17 02:37:11.921313806 +0100
+@@ -5550,7 +5550,7 @@
+     tpf)	thread_header=config/s390/gthr-tpf.h ;;
+     vxworks)	thread_header=config/gthr-vxworks.h ;;
+     win32)	thread_header=config/i386/gthr-win32.h ;;
+-    morphos)	thread_header=config/rs6000/gthr-warpos.h ;;
++    warpos)	thread_header=config/rs6000/gthr-warpos.h ;;
+ esac
+ 
+ 
+diff -ruN a/libstdc++-v3/configure b/libstdc++-v3/configure
+--- a/libstdc++-v3/configure	2026-12-17 02:37:11.929131432 +0100
++++ b/libstdc++-v3/configure	2026-12-17 02:37:11.936900763 +0100
+@@ -15426,7 +15426,7 @@
+     tpf)	thread_header=config/s390/gthr-tpf.h ;;
+     vxworks)	thread_header=config/gthr-vxworks.h ;;
+     win32)	thread_header=config/i386/gthr-win32.h ;;
+-    morphos)	thread_header=config/rs6000/gthr-warpos.h ;;
++    warpos)	thread_header=config/rs6000/gthr-warpos.h ;;
+ esac
+ 
+ 

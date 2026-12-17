@@ -21,6 +21,7 @@ newlib, libgloss and the C library live in
 |---|---|
 | `binutils/0001`–`0011` | adds a `powerpc-amigaos` target to BFD and ld so GNU ld emits hunk executables, plus two gas fixes |
 | `warpos-gthr.patch` | replaces the MorphOS gcc-threads layer with the WarpOS one and fixes four defects in it |
+| `warpos-target.patch` | adds the `ppc-warpos` gcc target and the built-in specs that make the spec file unnecessary |
 | `warpup-spec-mrelocatable.patch` | for an existing `ppc-morphos` install only — fills the `warpup` spec's empty `*self_spec:` so compiles are `-mrelocatable` by default. Not needed once you build `ppc-warpos-gcc`. |
 
 ## Build
@@ -63,9 +64,12 @@ Start from the MorphOS SDK source archive (`sdk-source-*.tar.xz`, directory
     cd gcc-9.2.0
     patch -p1    < ../gcc-9-morphos.diff
     patch -p1 -E < ../warpos-gthr.patch
+    patch -p1 -E < ../warpos-target.patch
 
-`-E` is required: a unified diff cannot express a rename, so the patch empties
-the MorphOS files and creates the WarpOS ones.
+`-E` is required: a unified diff cannot express a rename, so these patches empty
+the MorphOS files and create the WarpOS ones. The order matters — four files are
+touched by both, and `warpos-target.patch` is cut against the tree with the gthr
+patch already applied.
 
 Then configure, with the patched binutils on `PATH`:
 
