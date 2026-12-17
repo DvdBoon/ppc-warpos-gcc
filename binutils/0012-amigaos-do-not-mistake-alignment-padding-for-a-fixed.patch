@@ -1,0 +1,87 @@
+From 0e6781b21e00cd3f662edad43dcb57fed397813e Mon Sep 17 00:00:00 2001
+From: Dennis van der Boon <dennisvdboon@gmail.com>
+Date: Thu, 17 Dec 2026 17:58:39 +0100
+Subject: [PATCH] amigaos: do not mistake alignment padding for a fixed-VMA
+ link
+
+amiga_final_link set AMIGA_DATA(abfd)->vma_reloc whenever a .text output
+section's vma did not equal the previous section's raw end, which made
+amiga_perform_reloc resolve every relocation absolutely and emit no
+HUNK_RELOC32 blocks at all -- silently, at rc=0, leaving nothing to relocate
+_start or _LinkerDB with at load time.
+
+A section's own alignment produces exactly that inequality.  With
+wosstart68k.o's startup section at 404 bytes and startupwos.o's .text
+requiring 2**4, ld places .text at 0x1a0 and leaves 12 bytes of padding, which
+the raw-end test read as an offset the user had asked for.
+
+Measured before the fix, by padding the startup section across eleven sizes:
+416, 432, 448 and 464 bytes each gave 4 relocation blocks, while 404, 408,
+412, 420, 424, 428 and 440 each gave 0.  An fprintf in
+amiga_write_section_contents showed the counts were never populated --
+.startup 0, .text 0, .data 0, .fixup 0 against 2/175/6/29 in the working case
+-- so the loss was upstream of the writer, and wrapping this loop in if (0)
+restored all four.  Two other hypotheses were tested and disproved first: a
+variant with the object's only defined symbol restored still gave 0, and
+HUNK_RELOC32SHORT is 0 in both the good and the bad output.
+
+The fix compares against the ALIGNED end of the previous section.  A gap that
+is only padding no longer triggers; a gap beyond the alignment boundary still
+does.
+
+Verified:
+
+  404-byte startup section   0 -> 4 relocation blocks
+  416-byte startup section   4 -> 4   (unchanged)
+  startup 2.0 object              4
+  -Ttext=0x10000             0 -> 0   (the heuristic still fires, as intended)
+
+That last line is the point: a deliberate load address still suppresses the
+relocations, which is what the original comment describes.
+---
+ bfd/amigaoslink.c | 29 +++++++++++++++++++++--------
+ 1 file changed, 21 insertions(+), 8 deletions(-)
+
+diff --git a/bfd/amigaoslink.c b/bfd/amigaoslink.c
+index e77a0a5d..6011af47 100644
+--- a/bfd/amigaoslink.c
++++ b/bfd/amigaoslink.c
+@@ -1590,14 +1590,27 @@ amiga_final_link (
+   /* SBF: check if some offset is given, then all relocs are resolved using
+      output_section->vma. */
+   for (o = abfd->sections; o != NULL; o = o->next)
+-    if (o->vma != 0
+-        && (o->prev == NULL
+-            || o->prev->size + o->prev->vma != o->vma)
+-        && 0 == strncmp (".text", o->name, 5))
+-      {
+-        AMIGA_DATA (abfd)->vma_reloc = true;
+-        break;
+-      }
++    {
++      /* Compare against the ALIGNED end of the previous section, not its raw
++         end.  A section's own alignment leaves a gap that is not an offset the
++         user asked for: with wosstart68k.o's startup section at 0x194 and
++         startupwos.o's .text wanting 2**4, ld places .text at 0x1a0, and the
++         raw-end test then mistook those 12 bytes of padding for a fixed-VMA
++         link -- which resolved every relocation absolutely and emitted no
++         HUNK_RELOC32 at all, silently, at rc=0.  */
++      bfd_vma align = (bfd_vma) 1 << o->alignment_power;
++      bfd_vma prev_end = o->prev == NULL ? 0
++                         : ((o->prev->size + o->prev->vma + align - 1)
++                            & ~(align - 1));
++
++      if (o->vma != 0
++          && (o->prev == NULL || prev_end != o->vma)
++          && 0 == strncmp (".text", o->name, 5))
++        {
++          AMIGA_DATA (abfd)->vma_reloc = true;
++          break;
++        }
++    }
+ 
+   /* Handle all the link order information for the sections.  */
+   for (o = abfd->sections; o != (asection *) NULL; o = o->next)
+-- 
+2.43.0
+
