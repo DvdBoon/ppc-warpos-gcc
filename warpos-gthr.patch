@@ -202,17 +202,16 @@ THE FOURTEEN DEFECTS FIXED
     run with an exception.
 
 13. __gthread_yield called SetTaskPriPPC on the running task, and __gthread_once
-    waited with a loop around that.  On powerpc.library 17.17 such a loop stalls
-    the other tasks.  Measured on hardware, three tasks loop while a fourth one
-    sleeps 200 ms, and a loop gives up after 2 seconds:
+    waited with a loop around that.  The call only makes the scheduler look
+    again: a ready task of the same priority still waits until the time slice is
+    used up, unless it is atomic.  That is so in the original WarpOS (read in
+    the source of 16.1) and in powerpc.library 17.17.  Such a loop keeps the
+    processor busy.  Measured on hardware with the latest 17.17: a working task
+    next to one loop gets 51 % of its work done.
 
-        SetTaskPriPPC          the sleep took 2029 ms
-        WaitTime (0, 1)        2028 ms
-        WaitTime (0, 1000)      215 ms
-
-    It now uses the last one.  WarpOS has no call that only gives up the
-    processor.  std::this_thread::yield() does not come here: libstdc++ leaves
-    it empty, because _GLIBCXX_USE_SCHED_YIELD is not defined.
+    It now sleeps for 1 ms with WaitTime (0, 1000).  WarpOS has no call that
+    only gives up the processor.  std::this_thread::yield() does not come here:
+    libstdc++ leaves it empty, because _GLIBCXX_USE_SCHED_YIELD is not defined.
 
 14. The mutex and condition types had an alignment of 1, so a std::mutex after a
     char was at an odd address.  They are now aligned to 4 bytes.  THIS CHANGES
@@ -2965,7 +2964,7 @@ diff -ruN a/libgcc/config/rs6000/gthr-morphos.h b/libgcc/config/rs6000/gthr-morp
 -#endif /* ! GCC_GTHR_MORPHOS_H */
 diff -ruN a/libgcc/config/rs6000/gthr-warpos.c b/libgcc/config/rs6000/gthr-warpos.c
 --- a/libgcc/config/rs6000/gthr-warpos.c	1970-01-01 01:00:00.000000000 +0100
-+++ b/libgcc/config/rs6000/gthr-warpos.c	2026-12-28 17:21:20.557149178 +0100
++++ b/libgcc/config/rs6000/gthr-warpos.c	2026-12-28 20:52:13.438936499 +0100
 @@ -0,0 +1,1297 @@
 +/**
 + * This is the native implementation of gcc threads abstraction. The advantage
@@ -4012,9 +4011,9 @@ diff -ruN a/libgcc/config/rs6000/gthr-warpos.c b/libgcc/config/rs6000/gthr-warpo
 +__gthread_yield (void)
 +{
 +  /* WarpOS has no call that only gives up the processor. SetTaskPriPPC() on
-+   * ourselves makes the scheduler look again, and on powerpc.library 17.17 a
-+   * loop around that stalls the other tasks: a sleep of 200 ms took until the
-+   * loop ended. WaitTime() for 1 microsecond does the same. This does not.
++   * ourselves makes the scheduler look again, but a ready task of the same
++   * priority still waits until the time slice is used up, unless it is
++   * atomic. A loop around that keeps the processor busy, so sleep for 1 ms.
 +   */
 +  WaitTime (0, 1000);
 +  return 0;
