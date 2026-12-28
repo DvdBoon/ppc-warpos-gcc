@@ -20,8 +20,8 @@ newlib, libgloss and the C library live in
 | | |
 |---|---|
 | `binutils/0001`–`0012` | adds a `powerpc-amigaos` target to BFD and ld so GNU ld emits hunk executables, two gas fixes, and the fix for alignment padding being mistaken for a fixed-VMA link |
-| `warpos-gthr.patch` | replaces the MorphOS gcc-threads layer with the WarpOS one and fixes eight defects in it |
-| `warpos-target.patch` | adds the `ppc-warpos` gcc target and the built-in specs that make the spec file unnecessary |
+| `warpos-gthr.patch` | replaces the MorphOS gcc-threads layer with the WarpOS one and fixes fourteen defects in it |
+| `warpos-target.patch` | adds the `ppc-warpos` gcc target and the built-in specs that make the spec file unnecessary; also the order of static destructors |
 | `warpup-spec-mrelocatable.patch` | for an existing `ppc-morphos` install only — fills the `warpup` spec's empty `*self_spec:` so compiles are `-mrelocatable` by default. Not needed once you build `ppc-warpos-gcc`. |
 | `Makefile.targetlibs` | builds, checks and installs the target runtime libraries (`libgccwos.a`, `libstdc++.a`, `libsupc++.a`) from a configured tree — see [3. the target libraries](#3-the-target-libraries) |
 
@@ -107,7 +107,7 @@ from it, including `CC`/`CXX` pointing at the in-tree `./gcc/xgcc`. Its
 `DRIVER_SELF_SPECS` in the patched driver supplies it, which is why every object
 still measures `ADDR16_HA` 0 / `ADDR16_LO` 0.
 
-`stage` strips the stabs — `libstdc++.a` is 35473468 b in the tree and 4454208 b
+`stage` strips the stabs — `libstdc++.a` is 35117936 b in the tree and 4457308 b
 after — re-indexes, and refuses unless the archive is relocatable (with a
 non-zero `ADDR32` control, so a reloc scan that read nothing cannot pass as
 clean), carries no `GCC/MorphOS` `.comment`, and still has the member and index
@@ -119,8 +119,8 @@ quietly built from.
 against the installed archive can only pass when the build already matches it,
 which makes replacing a known-bad archive impossible without a bypass.
 
-Measured 17 Dec 2026 against the installed set — 152, 183 and 64 members, all
-byte-identical, with 301, 6551 and 444 global symbols and no differences.
+The build of 28 Dec 2026 has 152, 183 and 64 members, with 302, 6919 and 472
+symbols in the index.
 
 ## Install
 
@@ -146,6 +146,18 @@ Do not copy `newlib/include/c++/ppc-morphos` if you have it: it is a stale
 duplicate of the target C++ config, and the live one is in
 `newlib/include/c++/bits`.
 
+### Coming from a build of before 28 Dec 2026
+
+- **Install the compiler, the three libraries above and
+  `newlib/include/c++/bits/gthr-default.h` together.** `std::mutex` and
+  `std::condition_variable` are now aligned to 4 bytes.
+- **Rebuild C++ code that has one of those in a class together with a member
+  smaller than 4 bytes**: the layout of that class changes. A `char` followed by
+  a mutex put it at offset 1, now at 4.
+- **Static objects are now destructed in the reverse order of their
+  construction.** Code that was compiled earlier keeps the old order until it is
+  compiled again.
+
 ## Use
 
     ppc-warpos-gcc -O2 -o prog prog.c
@@ -153,7 +165,8 @@ duplicate of the target C++ config, and the live one is in
 
 That is the whole command. The driver's built-in specs supply the include paths,
 the library search path, `libgccwos.a`, the startup and end objects, and
-`-mrelocatable`; `-mno-relocatable` opts out.
+`-mrelocatable`; `-mno-relocatable` opts out. `-woslibs` links the SDL and
+multimedia libraries as well, and `--sysroot` moves every SDK path along.
 
 Predefined: `__WARPOS__`, `__warpos__`, `__PPC__`, `WARPUP`, `NEWLIB`, and the
 `AMIGA` / `_AMIGA` / `amigaos` / `__amigaos__` family.
@@ -172,8 +185,12 @@ declaration behind it — `fileno()` among them, with no macro fallback. `open`,
 `write`, `close`, `fstat` and `ioctl` stay visible, so the breakage appears one
 function at a time.
 
-**The `libb32` multilib cannot be built relocatable** — gas rejects baserel32
-together with `-mrelocatable`. `--disable-multilib` avoids it.
+**`-mbaserel32` and `-mresident32` are refused** — gas cannot assemble them
+together with `-mrelocatable`. `-mclib=` only accepts `newlib`.
+
+**`std::this_thread::yield()` does nothing**: libstdc++ leaves it empty here,
+because `_GLIBCXX_USE_SCHED_YIELD` is not defined. To wait for another thread,
+use a condition variable, or sleep.
 
 **Debug info here is stabs, not DWARF**, so archives are worth stripping with
 `--strip-debug` followed by `ranlib`. Use this tree's `strip` and `ranlib`: on an
@@ -188,6 +205,17 @@ blocks.
 **The SDK's `sys/ioctl.h` needs an `extern "C"` guard** or no C++ program
 touching a `filebuf` links. The fixed copy is `netinclude/sys/ioctl.h` in
 DvdBoon/Newlib_WarpOS.
+
+## Credits
+
+The gcc 16 port of [AmigaPorts](https://github.com/AmigaPorts/gcc) (branch
+`amiga16.2`), by Marlon Beijer, started from this one and went further. Several
+of its corrections are used here; the headers of `warpos-gthr.patch` and
+`warpos-target.patch` name them. The conflict on `SIGF_SINGLE` in the condition
+variables is described in
+[AmigaPorts/gcc pull request 371](https://github.com/AmigaPorts/gcc/pull/371).
+
+## Reading the linker code
 
 One thing to know when reading the linker code: LoadSeg places each hunk
 independently, so a PC-relative reference only survives if both ends sit in the

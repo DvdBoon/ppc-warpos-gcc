@@ -26,7 +26,7 @@
 #  cannot be built with it, which is why extra_parts is empty.
 #
 #  THE -g IS WHY THE ARCHIVES ARE HUGE BEFORE STRIPPING: libstdc++.a is
-#  35473468 b in the tree and 4454208 b installed.  The debug info is stabs,
+#  35117936 b in the tree and 4457308 b installed.  The debug info is stabs,
 #  not DWARF; strip --strip-debug + ranlib is a required step, not an
 #  optimisation.
 #
@@ -44,7 +44,7 @@
 #  `stage`, and `verify` is a separate report against whatever is installed now.
 # ============================================================================
 
-GB         ?= /home/dennis/gthr-patchgen/wos/build
+GB         ?= /home/dennis/dtororder/build
 TOOLDIR    ?= /gg/bin
 PREFIX     ?= /gg/ppc-warpos/lib
 OBJDIR     ?= obj-targetlibs

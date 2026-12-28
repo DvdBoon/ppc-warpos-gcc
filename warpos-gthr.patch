@@ -1,9 +1,10 @@
-WarpOS gcc-threads for gcc 9.2.0 -- rename + eight defect fixes
-===============================================================
+WarpOS gcc-threads for gcc 9.2.0 -- rename + fourteen defect fixes
+==================================================================
 
-This replaces the MorphOS gcc-threads layer with the WarpOS one and fixes eight
-defects in it.  Unlike the earlier two-patch series, this patch is cut against
-the **MorphOS original**, so it is reproducible from published sources alone.
+This replaces the MorphOS gcc-threads layer with the WarpOS one and fixes
+fourteen defects in it.  Unlike the earlier two-patch series, this patch is cut
+against the **MorphOS original**, so it is reproducible from published sources
+alone.
 
 
 BASE
@@ -47,9 +48,9 @@ Renamed (emptied + created):
 Added:
 
     libgcc/config/rs6000/gthr-amigaos-asserts.h
-        Included from gthr-warpos.c:78.  The MorphOS SDK diff does NOT provide
+        Included from gthr-warpos.c:70.  The MorphOS SDK diff does NOT provide
         this file, so the patch must carry it or the build fails on a missing
-        header.  It is carried in unmodified; 730 b, no copyright line.
+        header.  It checks the size and alignment of the public types.
 
 Build plumbing, one line each:
 
@@ -63,7 +64,7 @@ a different one.  The WarpOS gthr uses SignalSemaphorePPC
 and TaskPPC through powerpc/powerpc_protos.h and defines __gthread_* directly,
 where the MorphOS file carries a __gthr_morphos_* indirection layer, a dprintf
 debug layer and an embedded #if TESTME self-test.  Without comments and blank
-lines the .c is 726 lines against 1624.  The patch removes the MorphOS .c and .h
+lines the .c is 850 lines against 1624.  The patch removes the MorphOS .c and .h
 and creates the WarpOS ones whole, which is why it is larger than the files it
 produces.
 
@@ -80,8 +81,8 @@ the one remaining "morphos" string on this path -- `gcc -v` reports
 `Thread model: morphos`.  Change it only together with a reconfigure.
 
 
-THE EIGHT DEFECTS FIXED
------------------------
+THE FOURTEEN DEFECTS FIXED
+--------------------------
 
 1.  Three functions were declared and never defined -- __gthread_mutex_timedlock,
     __gthread_recursive_mutex_timedlock, __gthread_cond_wait_recursive.  All
@@ -148,6 +149,8 @@ THE EIGHT DEFECTS FIXED
 
     * from an earlier build of the test, which cost 392 when it did nothing.
 
+    With the shared pool of defect 11 the last one costs 4,584.
+
 7.  __gthread_self, __gthread_cond_signal and both waits used the thread list
     without creating it.  In a program that never made a thread the list is
     NULL, so they locked a semaphore at address 0; one call of
@@ -168,6 +171,61 @@ THE EIGHT DEFECTS FIXED
     are freed, and a normal thread still starts and joins afterwards.  A control
     without the free fails that one check.  The old code was not run with a
     failing call.
+
+9.  A mutex never gave its semaphore back: __gthread_mutex_destroy did nothing.
+    Measured on hardware: 2000 mutexes cost 192,000 bytes, now none.  libstdc++
+    has static mutexes with a destructor, and static objects that are destructed
+    later can still use them, so a lock makes the semaphore again if the mutex
+    was destroyed.  Without that part the lock returns ENOMEM.
+
+10. __gthread_join never freed the record of the thread and never returned when
+    a thread joined itself.  __gthread_detach wrote through address 0 for an
+    unknown id.  Both now look the thread up under the lock, return ESRCH,
+    EINVAL or EDEADLK, and the record is freed.  Verified on hardware: 50 joins
+    and 50 detaches leave no record behind, and the errors are as listed.  The
+    old code was not run with these errors.
+
+11. A thread used memory of the thread that created it.  AllocVecPPC takes
+    memory from the pools of the calling task, and these go when it ends.  The
+    record of a thread and the key table came from there.  They now come from
+    one pool of the first task.  Verified on hardware: thread A makes thread B
+    and 14 keys and ends; the record of B and the key table are not in free
+    memory, and B can still be joined.
+    InitSemaphorePPC of powerpc.library 16.1 takes its block with AllocVecPPC
+    too, so a mutex that is set up in a thread gets its block from that pool.
+    16.1 itself was only read; the test imitates it on 17.17.
+
+12. __gthread_once could not be tried again.  When the function was left by an
+    exception, "started" stayed set and the next call waited forever.  It now
+    resets the state, which needs -fexceptions for this file.  Verified on
+    hardware with std::call_once, also with four threads.  The old code was not
+    run with an exception.
+
+13. __gthread_yield called SetTaskPriPPC on the running task, and __gthread_once
+    waited with a loop around that.  On powerpc.library 17.17 such a loop stalls
+    the other tasks.  Measured on hardware, three tasks loop while a fourth one
+    sleeps 200 ms, and a loop gives up after 2 seconds:
+
+        SetTaskPriPPC          the sleep took 2029 ms
+        WaitTime (0, 1)        2028 ms
+        WaitTime (0, 1000)      215 ms
+
+    It now uses the last one.  WarpOS has no call that only gives up the
+    processor.  std::this_thread::yield() does not come here: libstdc++ leaves
+    it empty, because _GLIBCXX_USE_SCHED_YIELD is not defined.
+
+14. The mutex and condition types had an alignment of 1, so a std::mutex after a
+    char was at an odd address.  They are now aligned to 4 bytes.  THIS CHANGES
+    THE LAYOUT of a class that has one of them together with a member smaller
+    than 4 bytes: rebuild such C++ code, and install the compiler, libgccwos.a,
+    libstdc++.a, libsupc++.a and bits/gthr-default.h together.
+
+An earlier version of the hardware test, run with the code before 9 to 14,
+failed eight checks.  The final one passes all 27.  All of it ran on
+powerpc.library 17.17.
+
+Defects 10 and 12, the checks of the mutexes and the alignment follow the gcc 16
+port of AmigaPorts, by Marlon Beijer (github.com/AmigaPorts/gcc, amiga16.2).
 
 Also fixed, found while testing 3: the timed-lock loop drifted past its
 deadline.  It polled AttemptSemaphorePPC and slept WaitTime (0L, 1000),
@@ -228,15 +286,18 @@ diff -ruN a/config/gthr.m4 b/config/gthr.m4
  ])
 diff -ruN a/libgcc/config/rs6000/gthr-amigaos-asserts.h b/libgcc/config/rs6000/gthr-amigaos-asserts.h
 --- a/libgcc/config/rs6000/gthr-amigaos-asserts.h	1970-01-01 01:00:00.000000000 +0100
-+++ b/libgcc/config/rs6000/gthr-amigaos-asserts.h	2026-12-16 23:49:13.255341941 +0100
-@@ -0,0 +1,8 @@
++++ b/libgcc/config/rs6000/gthr-amigaos-asserts.h	2026-12-28 16:09:18.014757156 +0100
+@@ -0,0 +1,11 @@
 +#ifndef __cplusplus
 +_Static_assert(__atomic_always_lock_free(sizeof(uint32_t), 0), "Access to uint32_t is not lock free");
 +_Static_assert(__atomic_always_lock_free(sizeof(char), 0), "Access to char is not lock free");
-+_Static_assert(sizeof(__gthread_once_t) >= sizeof(__internal_gthread_once_t), "__gthread_once_t not large enough!");
++_Static_assert(__atomic_always_lock_free(sizeof(int), 0), "Access to int is not lock free");
 +_Static_assert(sizeof(__gthread_mutex_t) >= sizeof(__internal_gthread_mutex_t), "__gthread_mutex_t not large enough!");
 +_Static_assert(sizeof(__gthread_recursive_mutex_t) >= sizeof(__internal_gthread_mutex_t), "__gthread_recursive_mutex_t not large enough!");
 +_Static_assert(sizeof(__gthread_cond_t) >= sizeof(__internal_gthread_cond_t), "__gthread_recursive_mutex_t not large enough!");
++_Static_assert(_Alignof(__gthread_mutex_t) >= _Alignof(__internal_gthread_mutex_t), "__gthread_mutex_t not aligned enough!");
++_Static_assert(_Alignof(__gthread_recursive_mutex_t) >= _Alignof(__internal_gthread_mutex_t), "__gthread_recursive_mutex_t not aligned enough!");
++_Static_assert(_Alignof(__gthread_cond_t) >= _Alignof(__internal_gthread_cond_t), "__gthread_cond_t not aligned enough!");
 +#endif
 diff -ruN a/libgcc/config/rs6000/gthr-morphos.c b/libgcc/config/rs6000/gthr-morphos.c
 --- a/libgcc/config/rs6000/gthr-morphos.c	2026-12-16 23:49:13.180856668 +0100
@@ -2904,23 +2965,27 @@ diff -ruN a/libgcc/config/rs6000/gthr-morphos.h b/libgcc/config/rs6000/gthr-morp
 -#endif /* ! GCC_GTHR_MORPHOS_H */
 diff -ruN a/libgcc/config/rs6000/gthr-warpos.c b/libgcc/config/rs6000/gthr-warpos.c
 --- a/libgcc/config/rs6000/gthr-warpos.c	1970-01-01 01:00:00.000000000 +0100
-+++ b/libgcc/config/rs6000/gthr-warpos.c	2026-12-28 15:41:18.169698069 +0100
-@@ -0,0 +1,1099 @@
++++ b/libgcc/config/rs6000/gthr-warpos.c	2026-12-28 17:21:20.557149178 +0100
+@@ -0,0 +1,1297 @@
 +/**
 + * This is the native implementation of gcc threads abstraction. The advantage
 + * over the pthreads one is that no pthreads.library is needed.
 + *
 + * (c) 2018 by Sebastian Bauer
++ *
++ * The code of __gthread_once(), of join and detach, and the checks of the
++ * mutexes follow the gcc 16 port of AmigaPorts, by Marlon Beijer.
 + */
 +
 +#include "gthr-warpos.h"
 +
 +#include <assert.h>
 +#include <errno.h>
++#include <limits.h>
++#include <stdint.h>
 +#include <string.h>
 +#include <sys/time.h>
 +
-+#include <hardware/atomic.h>
 +#pragma pack(push,2)
 +#include <dos/dos.h>
 +#include <powerpc/powerpc_protos.h>
@@ -2946,25 +3011,13 @@ diff -ruN a/libgcc/config/rs6000/gthr-warpos.c b/libgcc/config/rs6000/gthr-warpo
 +{
 +  union
 +  {
-+    __gthread_once_t gonce;
-+    struct
-+    {
-+      volatile int done;
-+      volatile int started;
-+    } i;
-+  } u;
-+} __internal_gthread_once_t;
-+
-+typedef struct
-+{
-+  union
-+  {
 +    __gthread_mutex_t gmutex;
 +    struct
 +    {
 +      struct SignalSemaphorePPC sem;
 +      uint8_t recursive;
-+      uint8_t acquired;
++      uint8_t state;
++      unsigned int acquired;
 +    } i;
 +  } u;
 +} __internal_gthread_mutex_t;
@@ -2995,8 +3048,8 @@ diff -ruN a/libgcc/config/rs6000/gthr-warpos.c b/libgcc/config/rs6000/gthr-warpo
 +  struct TaskPPC *process;
 +  int id;
 +
-+  /* The task that is going to join us */
-+  struct TaskPPC *joiner_task;
++  /* A thread is waiting for us in __gthread_join() */
++  int joining;
 +
 +  /* The call to entry() has already been returned */
 +  int finished;
@@ -3031,7 +3084,7 @@ diff -ruN a/libgcc/config/rs6000/gthr-warpos.c b/libgcc/config/rs6000/gthr-warpo
 +  /* Singlely-linked list of threads */
 +  threadentry_t *threads;
 +
-+  int next_thread_id;
++  unsigned int next_thread_id;
 +} threadstore_t;
 +
 +/******************************************************************************/
@@ -3047,74 +3100,146 @@ diff -ruN a/libgcc/config/rs6000/gthr-warpos.c b/libgcc/config/rs6000/gthr-warpo
 +
 +/******************************************************************************/
 +
-+#if 0
-+int
-+__gthread_once (__gthread_once_t *__once, void (*__func) (void))
++/* Let a later call try again if the function was left by an exception */
++static void
++reset_once (__gthread_once_t **guard)
 +{
-+  __internal_gthread_once_t *once = (__internal_gthread_once_t *)__once;
++  if (*guard)
++    __atomic_store_n (&(*guard)->data1, 0, __ATOMIC_RELEASE);
++}
 +
-+  if (__once == NULL || __func == NULL)
++int
++__gthread_once (__gthread_once_t *once, void (*func) (void))
++{
++  if (!once || !func)
 +    return EINVAL;
 +
-+  //if (ATOMIC_FETCH((LONG *)&once->u.i.done))
-+  if (once->u.i.done)  
-+    return 0;
-+
-+  //if (ATOMIC_STORE((LONG *)&once->u.i.started, 1) == 0)
-+  if (!(once->u.i.started))
++  /* Only the first word is used: 0 is idle, -1 is running, 1 is done */
++  for (;;)
 +    {
-+      once->u.i.started = 1;
-+      /* Started flag was not set so call func now */      
-+      __func();
++      int state = __atomic_load_n (&once->data1, __ATOMIC_ACQUIRE);
 +
-+      /* Remember that we are done now. And make all effects prior to this
-+       * store visible to all the other clients that will read that we are
-+       * actually done.
-+       */
-+       once->u.i.done = 1;
-+//      ATOMIC_STORE((LONG *)&once->u.i.done, 1);
-+		
-+    }
-+  else
-+    {
-+//      while (!ATOMIC_FETCH((LONG *)&once->u.i.done))
-+	while (!(once->u.i.done))
++      if (state == 1)
++        return 0;
++      if (state == 0
++          && __atomic_compare_exchange_n (&once->data1, &state, -1, 0,
++                                          __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
 +        {
-+          /* Allow the other thread to progress quickly but iexec may be not available */
-+          struct TaskPPC* thisTask = FindTaskPPC(NULL);
-+          SetTaskPriPPC(thisTask, thisTask->tp_Task.tc_Node.ln_Pri); //reschedule
++          __gthread_once_t *guard __attribute__ ((cleanup (reset_once))) = once;
++
++          func ();
++          guard = NULL;
++          __atomic_store_n (&once->data1, 1, __ATOMIC_RELEASE);
++          return 0;
 +        }
++      __gthread_yield ();
 +    }
-+  return 0;
 +}
-+#else
 +
-+int __gthread_once (__gthread_once_t *__once, void (*__func) (void))
++/******************************************************************************/
++
++/* Memory that can outlive the thread that asks for it.
++ *
++ * WarpOS takes the memory of AllocVecPPC() from the pools of the calling task
++ * and frees these when the task ends. So whatever a thread can leave behind
++ * for others comes from a pool of the task that was there before the first
++ * thread. Any task can use a pool, WarpOS does the locking.
++ */
++static APTR shared_pool;
++static struct TaskPPC *shared_owner;
++
++/**
++ * Create the pool. A pool belongs to the task that creates it, so this has to
++ * be done before the first thread is started, see __gthread_create().
++ */
++static int
++init_shared (void)
 +{
-+        __internal_gthread_once_t *once = (__internal_gthread_once_t *)__once;
-+	
-+	if(__once == NULL || __func == NULL) {
-+		return EINVAL;
-+	}
-+	if(!once->u.i.done) {
-+		if(ATOMIC_STORE((LONG *) &once->u.i.started, 1) == 0) {
-+			(*__func) ();
-+			once->u.i.done = TRUE;
-+		} else {
-+			/* Ugly but better than failing... */
-+			while(!once->u.i.done)
-+			{
-+				struct TaskPPC* thisTask = FindTaskPPC(NULL);
-+				SetTaskPriPPC(thisTask, thisTask->tp_Task.tc_Node.ln_Pri); //reschedule
-+			}
-+		}
-+	}
-+	return 0;
++  /* For a program that was started from a shell, the main task lives until the
++   * shell is closed. A puddle stays as long as one block in it is used, and
++   * WarpOS 16.1 keeps even an empty one until the task ends. So keep them
++   * small.
++   */
++  shared_owner = FindTaskPPC (NULL);
++  shared_pool = CreatePoolPPC (MEMF_PUBLIC, 0x1000, 0x800);
++  return shared_pool != NULL;
 +}
 +
-+#endif
++static void *
++alloc_shared (ULONG size)
++{
++  void *mem = AllocPooledPPC (shared_pool, size);
 +
++  if (mem)
++    memset (mem, 0, size);
++  return mem;
++}
 +
++static void
++free_shared (void *mem, ULONG size)
++{
++  FreePooledPPC (shared_pool, mem, size);
++}
++
++/******************************************************************************/
++
++/* What to free with a semaphore */
++enum
++{
++  SEM_NONE,   /* Not initialized */
++  SEM_WARPOS, /* The block of InitSemaphorePPC() */
++  SEM_SHARED  /* Our own block */
++};
++
++/* A semaphore needs a block of 32 bytes that is aligned to 32. The word before
++ * it points to the start of the allocation.
++ */
++#define SEM_BLOCK 32
++#define SEM_BLOCK_ALLOC (SEM_BLOCK + SEM_BLOCK - 1 + sizeof (APTR))
++
++/**
++ * Initialize a semaphore.
++ *
++ * InitSemaphorePPC() of WarpOS 16.1 takes the block with AllocVecPPC(), so it
++ * is gone when the calling thread ends. A mutex can be used longer than that.
++ * So for a thread do the work of InitSemaphorePPC() here, with a shared block.
++ *
++ * @return what to free, or SEM_NONE if there is no memory.
++ */
++static int
++init_semaphore (struct SignalSemaphorePPC *sem)
++{
++  struct MinList *queue = &sem->ssppc_SS.ss_WaitQueue;
++  char *mem, *block;
++
++  memset (sem, 0, sizeof (*sem));
++
++  if (!shared_pool || FindTaskPPC (NULL) == shared_owner)
++    return InitSemaphorePPC (sem) == SSPPC_SUCCESS ? SEM_WARPOS : SEM_NONE;
++
++  if (!(mem = (char *)alloc_shared (SEM_BLOCK_ALLOC)))
++    return SEM_NONE;
++  block = (char *)(((ULONG)mem + sizeof (APTR) + SEM_BLOCK - 1) & -SEM_BLOCK);
++  ((APTR *)block)[-1] = mem;
++
++  queue->mlh_Head = (struct MinNode *)&queue->mlh_Tail;
++  queue->mlh_TailPred = (struct MinNode *)&queue->mlh_Head;
++  sem->ssppc_SS.ss_QueueCount = -1;
++  sem->ssppc_reserved = block;
++  return SEM_SHARED;
++}
++
++static void
++free_semaphore (struct SignalSemaphorePPC *sem, int state)
++{
++  if (state == SEM_SHARED)
++    {
++      free_shared (((APTR *)sem->ssppc_reserved)[-1], SEM_BLOCK_ALLOC);
++      sem->ssppc_reserved = NULL;
++    }
++  else if (state == SEM_WARPOS)
++    FreeSemaphorePPC (sem);
++}
 +
 +/******************************************************************************/
 +
@@ -3134,23 +3259,22 @@ diff -ruN a/libgcc/config/rs6000/gthr-warpos.c b/libgcc/config/rs6000/gthr-warpo
 +  void (*destroy) (void *);
 +};
 +
++/* The number of keys that need no array of their own */
++#define FIRST_KEYS 12
++
 +typedef struct
 +{
 +  struct SignalSemaphorePPC sem;
 +
 +  /* Each key is a single slot */
 +  struct key *keys;
++  struct key first_keys[FIRST_KEYS];
 +
 +  /* How many new keys */
 +  int num_key_entries;
 +
 +  /* How many keys are allocated in total */
 +  int num_key_entries_allocated;
-+
-+  /* Pool from which all key entries are allocated */
-+  APTR keyentry_pool;
-+
-+  int num_threads;
 +} keystore_t;
 +
 +static keystore_t *keystore;
@@ -3163,18 +3287,17 @@ diff -ruN a/libgcc/config/rs6000/gthr-warpos.c b/libgcc/config/rs6000/gthr-warpo
 +{
 +  if (!(keystore = (keystore_t *)AllocVecPPC (sizeof(*keystore), MEMF_CLEAR, 0L)))
 +    return;
-+  InitSemaphorePPC(&keystore->sem);
-+
-+  /* The pool belongs to the PPC task of the main thread. For a program that
-+   * was started from a shell, that task lives until the shell is closed, and
-+   * a puddle stays as long as one entry in it does. So keep puddles small.
-+   */
-+  if (!(keystore->keyentry_pool = CreatePoolPPC(MEMF_PUBLIC, 0x1000, 0x800)))
-+    goto bailout;
-+  return;
-+bailout:
-+  if (keystore)
-+    FreeVecPPC (keystore);
++  if (InitSemaphorePPC (&keystore->sem) == SSPPC_SUCCESS)
++    {
++      if (init_shared ())
++        {
++          keystore->keys = keystore->first_keys;
++          keystore->num_key_entries_allocated = FIRST_KEYS;
++          return;
++        }
++      FreeSemaphorePPC (&keystore->sem);
++    }
++  FreeVecPPC (keystore);
 +  keystore = NULL;
 +}
 +
@@ -3192,16 +3315,15 @@ diff -ruN a/libgcc/config/rs6000/gthr-warpos.c b/libgcc/config/rs6000/gthr-warpo
 +      struct key *new_keys;
 +      int new_num_key_entries_allocated = keystore->num_key_entries_allocated * 2 + 4;
 +
-+      if (!(new_keys = (struct key *)AllocVecPPC (sizeof(*new_keys) * new_num_key_entries_allocated, 0, 0L)))
++      /* A thread that creates a key can end before the others do */
++      if (!(new_keys = (struct key *)alloc_shared (sizeof(*new_keys) * new_num_key_entries_allocated)))
 +        {
 +          ReleaseSemaphorePPC (&keystore->sem);
 +          return ENOMEM;
 +        }
-+      if (keystore->keys)
-+        {
-+          memcpy (new_keys, keystore->keys, keystore->num_key_entries * sizeof(*new_keys));
-+          FreeVecPPC (keystore->keys);
-+        }
++      memcpy (new_keys, keystore->keys, keystore->num_key_entries * sizeof(*new_keys));
++      if (keystore->keys != keystore->first_keys)
++        free_shared (keystore->keys, keystore->num_key_entries_allocated * sizeof(*new_keys));
 +      keystore->keys = new_keys;
 +      keystore->num_key_entries_allocated = new_num_key_entries_allocated;
 +    }
@@ -3226,7 +3348,7 @@ diff -ruN a/libgcc/config/rs6000/gthr-warpos.c b/libgcc/config/rs6000/gthr-warpo
 +  while ((entry = key->first))
 +    {
 +      key->first = entry->next;
-+      FreePooledPPC (keystore->keyentry_pool, entry, sizeof (*entry));
++      free_shared (entry, sizeof (*entry));
 +    }
 +  key->destroy = NULL;
 +
@@ -3257,13 +3379,15 @@ diff -ruN a/libgcc/config/rs6000/gthr-warpos.c b/libgcc/config/rs6000/gthr-warpo
 +{
 +  struct TaskPPC *this_task;
 +  keyentry_t *entry;
++  const void *data;
 +
 +  this_task = FindTaskPPC(NULL);
 +
 +  ObtainSemaphoreSharedPPC (&keystore->sem);
 +  entry = find_keyentry(__key.id, this_task);
++  data = entry ? entry->data : NULL;
 +  ReleaseSemaphorePPC (&keystore->sem);
-+  return entry?((void*)entry->data):NULL;
++  return (void *)data;
 +}
 +
 +int
@@ -3278,7 +3402,7 @@ diff -ruN a/libgcc/config/rs6000/gthr-warpos.c b/libgcc/config/rs6000/gthr-warpo
 +  if (!(entry = find_keyentry(__key.id, this_task)))
 +    {
 +      /* Specific not found for this task, allocate a new entry */
-+      if (!(entry = (keyentry_t *)AllocPooledPPC(keystore->keyentry_pool, sizeof(keyentry_t))))
++      if (!(entry = (keyentry_t *)alloc_shared (sizeof(keyentry_t))))
 +        {
 +          ReleaseSemaphorePPC (&keystore->sem);
 +          return ENOMEM;
@@ -3295,9 +3419,48 @@ diff -ruN a/libgcc/config/rs6000/gthr-warpos.c b/libgcc/config/rs6000/gthr-warpo
 +
 +/******************************************************************************/
 +
-+int
-+__gthread_mutex_destroy (__gthread_mutex_t *__mutex UNUSED)
++/**
++ * Make sure that a mutex has its semaphore before it is locked.
++ *
++ * libstdc++ has static mutexes with a destructor, among them those of the
++ * locales. Static objects that are destructed later can still use them, so
++ * locking a destroyed mutex has to work: make its semaphore again. This also
++ * gives a second chance to a mutex that got no memory when it was made, which
++ * the constructor of std::mutex cannot report.
++ *
++ * @return zero if there is no memory.
++ */
++static int
++mutex_ready (__internal_gthread_mutex_t *mx)
 +{
++  static int busy;
++  int state;
++
++  if (__atomic_load_n (&mx->u.i.state, __ATOMIC_ACQUIRE) != SEM_NONE)
++    return 1;
++
++  while (__atomic_exchange_n (&busy, 1, __ATOMIC_ACQUIRE))
++    __gthread_yield ();
++  if ((state = mx->u.i.state) == SEM_NONE)
++    {
++      state = init_semaphore (&mx->u.i.sem);
++      __atomic_store_n (&mx->u.i.state, state, __ATOMIC_RELEASE);
++    }
++  __atomic_store_n (&busy, 0, __ATOMIC_RELEASE);
++  return state != SEM_NONE;
++}
++
++int
++__gthread_mutex_destroy (__gthread_mutex_t *__mutex)
++{
++  __internal_gthread_mutex_t *mx = (__internal_gthread_mutex_t *)__mutex;
++
++  if (mx->u.i.state == SEM_NONE)
++    return EINVAL;
++  if (mx->u.i.acquired)
++    return EBUSY;
++  free_semaphore (&mx->u.i.sem, mx->u.i.state);
++  mx->u.i.state = SEM_NONE;
 +  return 0;
 +}
 +
@@ -3306,10 +3469,10 @@ diff -ruN a/libgcc/config/rs6000/gthr-warpos.c b/libgcc/config/rs6000/gthr-warpo
 +{
 +  __internal_gthread_mutex_t *mx = (__internal_gthread_mutex_t *)__mutex;
 +
-+  InitSemaphorePPC (&mx->u.i.sem);
 +  mx->u.i.recursive = 0;
 +  mx->u.i.acquired = 0;
-+  return 0;
++  mx->u.i.state = init_semaphore (&mx->u.i.sem);
++  return mx->u.i.state == SEM_NONE ? ENOMEM : 0;
 +}
 +
 +int
@@ -3317,6 +3480,8 @@ diff -ruN a/libgcc/config/rs6000/gthr-warpos.c b/libgcc/config/rs6000/gthr-warpo
 +{
 +  __internal_gthread_mutex_t *mx = (__internal_gthread_mutex_t *)__mutex;
 +
++  if (!mutex_ready (mx))
++    return ENOMEM;
 +  ObtainSemaphorePPC (&mx->u.i.sem);
 +  if (!mx->u.i.recursive && mx->u.i.acquired)
 +    {
@@ -3333,6 +3498,8 @@ diff -ruN a/libgcc/config/rs6000/gthr-warpos.c b/libgcc/config/rs6000/gthr-warpo
 +{
 +  __internal_gthread_mutex_t *mx = (__internal_gthread_mutex_t *)__mutex;
 +
++  if (!mutex_ready (mx))
++    return ENOMEM;
 +  if (AttemptSemaphorePPC (&mx->u.i.sem))
 +    {
 +      if (!mx->u.i.recursive && mx->u.i.acquired)
@@ -3351,6 +3518,8 @@ diff -ruN a/libgcc/config/rs6000/gthr-warpos.c b/libgcc/config/rs6000/gthr-warpo
 +{
 +  __internal_gthread_mutex_t *mx = (__internal_gthread_mutex_t *)__mutex;
 +
++  if (mx->u.i.state == SEM_NONE)
++    return EINVAL;
 +  mx->u.i.acquired--;
 +  ReleaseSemaphorePPC (&mx->u.i.sem);
 +  return 0;
@@ -3361,12 +3530,10 @@ diff -ruN a/libgcc/config/rs6000/gthr-warpos.c b/libgcc/config/rs6000/gthr-warpo
 +int
 +__gthread_recursive_mutex_init (__gthread_recursive_mutex_t *__mutex)
 +{
-+  int err;
-+  if (!(err = __gthread_mutex_init ((__gthread_mutex_t*)__mutex)))
-+    {
-+      __internal_gthread_mutex_t *mx = (__internal_gthread_mutex_t *)__mutex;
-+      mx->u.i.recursive = 1;
-+    }
++  __internal_gthread_mutex_t *mx = (__internal_gthread_mutex_t *)__mutex;
++  int err = __gthread_mutex_init ((__gthread_mutex_t*)__mutex);
++
++  mx->u.i.recursive = 1;
 +  return err;
 +}
 +
@@ -3448,6 +3615,8 @@ diff -ruN a/libgcc/config/rs6000/gthr-warpos.c b/libgcc/config/rs6000/gthr-warpo
 +
 +  if (__mutex == NULL || abs_timeout == NULL)
 +    return EINVAL;
++  if (!mutex_ready (mx))
++    return ENOMEM;
 +
 +  for (;;)
 +    {
@@ -3498,22 +3667,43 @@ diff -ruN a/libgcc/config/rs6000/gthr-warpos.c b/libgcc/config/rs6000/gthr-warpo
 +/**
 + * Allocate data structure for a new thread and prepare it with
 + * a new id.
++ *
++ * The thread that creates another one can end first, so the memory must not
++ * belong to it.
 + */
 +static threadentry_t *__gthread_new_threadentry (void)
 +{
 +  threadentry_t *thr;
-+  int thr_id;
 +
-+  if (!(thr = (threadentry_t *)AllocVecPPC (sizeof (*thr), MEMF_CLEAR, 0L)))
++  if (!(thr = (threadentry_t *)alloc_shared (sizeof (*thr))))
 +    return NULL;
 +
 +  ObtainSemaphorePPC (&threadstore->sem);
-+  thr_id = threadstore->next_thread_id++;
++  if (threadstore->next_thread_id <= INT_MAX)
++    thr->id = threadstore->next_thread_id++;
 +  ReleaseSemaphorePPC (&threadstore->sem);
 +
-+  thr->id = thr_id;
-+
++  if (!thr->id)
++    {
++      free_shared (thr, sizeof (*thr));
++      return NULL;
++    }
 +  return thr;
++}
++
++/**
++ * Remove a thread from the list and free its record. The caller holds
++ * threadstore->sem and nobody else uses the record.
++ */
++static void
++remove_threadentry (threadentry_t *thr)
++{
++  threadentry_t **link = &threadstore->threads;
++
++  while (*link != thr)
++    link = &(*link)->next;
++  *link = thr->next;
++  free_shared (thr, sizeof (*thr));
 +}
 +
 +/**
@@ -3525,21 +3715,27 @@ diff -ruN a/libgcc/config/rs6000/gthr-warpos.c b/libgcc/config/rs6000/gthr-warpo
 +
 +  if (!(threadstore = (threadstore_t *)AllocVecPPC (sizeof(*threadstore), MEMF_CLEAR, 0L)))
 +    return;
-+  InitSemaphorePPC (&threadstore->sem);
++
++  /* Create thread structure for this thread (aka root thread). It stays until
++   * the program ends, so it must not keep a puddle of the shared pool.
++   */
++  if (!(thr = (threadentry_t *)AllocVecPPC (sizeof (*thr), MEMF_CLEAR, 0L)))
++    goto bailout;
++  if (InitSemaphorePPC (&threadstore->sem) != SSPPC_SUCCESS)
++    {
++      FreeVecPPC (thr);
++      goto bailout;
++    }
 +
 +  /* An empty std::thread::id holds 0, so no thread may have that id */
-+  threadstore->next_thread_id = 1;
-+
-+  /* Create thread structure for this thread (aka root thread) */
-+  if (!(thr = __gthread_new_threadentry ()))
-+    goto bailout;
++  thr->id = 1;
 +  thr->process = FindTaskPPC(NULL);
 +
++  threadstore->next_thread_id = 2;
 +  threadstore->threads = thr;
 +  return;
 +bailout:
-+  if (threadstore)
-+    FreeVecPPC (threadstore);
++  FreeVecPPC (threadstore);
 +  threadstore = NULL;
 +}
 +
@@ -3567,7 +3763,7 @@ diff -ruN a/libgcc/config/rs6000/gthr-warpos.c b/libgcc/config/rs6000/gthr-warpo
 +  enum { destructor_iterations = 4 };
 +  int pass, i, called;
 +
-+  if (!((__internal_gthread_once_t *)&keystore_once)->u.i.done || !keystore)
++  if (__atomic_load_n (&keystore_once.data1, __ATOMIC_ACQUIRE) != 1 || !keystore)
 +    return;
 +
 +  ObtainSemaphorePPC (&keystore->sem);
@@ -3589,7 +3785,7 @@ diff -ruN a/libgcc/config/rs6000/gthr-warpos.c b/libgcc/config/rs6000/gthr-warpo
 +          *link = entry->next;
 +          data = entry->data;
 +          destroy = keystore->keys[i].destroy;
-+          FreePooledPPC (keystore->keyentry_pool, entry, sizeof (*entry));
++          free_shared (entry, sizeof (*entry));
 +
 +          if (pass < destructor_iterations && data && destroy)
 +            {
@@ -3609,17 +3805,28 @@ diff -ruN a/libgcc/config/rs6000/gthr-warpos.c b/libgcc/config/rs6000/gthr-warpo
 +{
 +  struct TaskPPC *task;
 +  threadentry_t *thr;
++  void *result;
 +
 +  /* Wait for the parent task to enqueue the process in the global list */
 +  while (!(WaitPPC (SIGBREAKF_CTRL_F) & SIGBREAKF_CTRL_F));
 +  task = FindTaskPPC (NULL);
 +  thr = (threadentry_t *)((struct TaskPPC*)task)->tp_Task.tc_UserData;
 +
-+  thr->result = thr->entry(thr->args);
++  result = thr->entry(thr->args);
 +
 +  destroy_thread_keys (task);
 +
++  /* From here on __gthread_join() and __gthread_detach() can free the record.
++   * WarpOS can use the address of the task again, so take it out as well.
++   */
++  ObtainSemaphorePPC (&threadstore->sem);
++  task->tp_Task.tc_UserData = NULL;
++  thr->process = NULL;
++  thr->result = result;
 +  thr->finished = 1;
++  if (thr->detached)
++    remove_threadentry (thr);
++  ReleaseSemaphorePPC (&threadstore->sem);
 +  return 0;
 +}
 +
@@ -3632,7 +3839,12 @@ diff -ruN a/libgcc/config/rs6000/gthr-warpos.c b/libgcc/config/rs6000/gthr-warpo
 +  /* Initialize our private threadstore, but only once */
 +  __gthread_once (&threadstore_once, init_threadstore);
 +
-+  if (!threadstore)
++  /* The first thread is about to start. What the threads share must belong to
++   * the task that is here now, so do not leave it to them to create it.
++   */
++  __gthread_once (&keystore_once, init_keystore);
++
++  if (!threadstore || !keystore)
 +    return ENOMEM;
 +
 +  if (!(threadentry = __gthread_new_threadentry ()))
@@ -3650,7 +3862,7 @@ diff -ruN a/libgcc/config/rs6000/gthr-warpos.c b/libgcc/config/rs6000/gthr-warpo
 +  threadentry->process = CreateTaskPPC(tags);
 +  if (!threadentry->process)
 +    {
-+      FreeVecPPC (threadentry);
++      free_shared (threadentry, sizeof (*threadentry));
 +      return EAGAIN;
 +    }
 +
@@ -3660,10 +3872,11 @@ diff -ruN a/libgcc/config/rs6000/gthr-warpos.c b/libgcc/config/rs6000/gthr-warpo
 +  threadentry->process->tp_Task.tc_UserData = threadentry;
 +  ReleaseSemaphorePPC (&threadstore->sem);
 +
-+  /* Signal that we have enqueued the task */
-+  SignalPPC (threadentry->process, SIGBREAKF_CTRL_F);
-+
++  /* Signal that we have enqueued the task. The thread can detach itself and
++   * end right away, so do not use the record after that.
++   */
 +  *thread = threadentry->id;
++  SignalPPC (threadentry->process, SIGBREAKF_CTRL_F);
 +  return 0;
 +}
 +
@@ -3693,29 +3906,72 @@ diff -ruN a/libgcc/config/rs6000/gthr-warpos.c b/libgcc/config/rs6000/gthr-warpo
 +  return thr;
 +}
 +
++/**
++ * Find a thread that can still be joined or detached. The caller holds
++ * threadstore->sem.
++ */
++static int
++find_joinable (__gthread_t thread, threadentry_t **thr)
++{
++  if (!(*thr = find_threadentry_by_id (thread)))
++    return ESRCH;
++  return (*thr)->detached || (*thr)->joining ? EINVAL : 0;
++}
++
 +int
 +__gthread_join (__gthread_t thread, void **value_ptr)
 +{
 +  threadentry_t *thr;
++  int err;
 +
-+  if (!(thr = find_threadentry_by_id (thread)))
-+    return ESRCH;
++  __gthread_once (&threadstore_once, init_threadstore);
++  if (!threadstore)
++    return ENOMEM;
 +
-+  /* FIXME: This is very ugly, use SIGF_SINGLE */
-+  while (!thr->finished)
-+    WaitTime(0, 1000);
++  ObtainSemaphorePPC (&threadstore->sem);
++  err = find_joinable (thread, &thr);
++  if (err != ESRCH && thr->process == FindTaskPPC (NULL))
++    err = EDEADLK;
++  if (!err)
++    {
++      thr->joining = 1;
 +
-+  if (value_ptr)
-+    *value_ptr = thr->result;
-+  return 0;
++      /* FIXME: This is very ugly, use SIGF_SINGLE */
++      while (!thr->finished)
++        {
++          ReleaseSemaphorePPC (&threadstore->sem);
++          WaitTime(0, 1000);
++          ObtainSemaphorePPC (&threadstore->sem);
++        }
++
++      if (value_ptr)
++        *value_ptr = thr->result;
++      remove_threadentry (thr);
++    }
++  ReleaseSemaphorePPC (&threadstore->sem);
++  return err;
 +}
 +
 +int
 +__gthread_detach (__gthread_t thread)
 +{
-+  threadentry_t *thr = find_threadentry_by_id (thread);
-+  thr->detached = 1;
-+  return 0;
++  threadentry_t *thr;
++  int err;
++
++  __gthread_once (&threadstore_once, init_threadstore);
++  if (!threadstore)
++    return ENOMEM;
++
++  ObtainSemaphorePPC (&threadstore->sem);
++  if (!(err = find_joinable (thread, &thr)))
++    {
++      if (thr->finished)
++        remove_threadentry (thr);
++      else
++        thr->detached = 1;
++    }
++  ReleaseSemaphorePPC (&threadstore->sem);
++  return err;
 +}
 +
 +int
@@ -3755,9 +4011,12 @@ diff -ruN a/libgcc/config/rs6000/gthr-warpos.c b/libgcc/config/rs6000/gthr-warpo
 +int
 +__gthread_yield (void)
 +{
-+  struct TaskPPC* thisTask = FindTaskPPC(NULL);
-+  SetTaskPriPPC(thisTask, thisTask->tp_Task.tc_Node.ln_Pri); //reschedule
-+
++  /* WarpOS has no call that only gives up the processor. SetTaskPriPPC() on
++   * ourselves makes the scheduler look again, and on powerpc.library 17.17 a
++   * loop around that stalls the other tasks: a sleep of 200 ms took until the
++   * loop ended. WaitTime() for 1 microsecond does the same. This does not.
++   */
++  WaitTime (0, 1000);
 +  return 0;
 +}
 +/******************************************************************************/
@@ -4007,7 +4266,7 @@ diff -ruN a/libgcc/config/rs6000/gthr-warpos.c b/libgcc/config/rs6000/gthr-warpo
 +#endif
 diff -ruN a/libgcc/config/rs6000/gthr-warpos.h b/libgcc/config/rs6000/gthr-warpos.h
 --- a/libgcc/config/rs6000/gthr-warpos.h	1970-01-01 01:00:00.000000000 +0100
-+++ b/libgcc/config/rs6000/gthr-warpos.h	2026-12-16 23:49:13.239363979 +0100
++++ b/libgcc/config/rs6000/gthr-warpos.h	2026-12-28 16:09:18.009503693 +0100
 @@ -0,0 +1,349 @@
 +/* Threads compatibility routines for libgcc2 and libobjc.  */
 +/* Compile this one with gcc.  */
@@ -4047,10 +4306,10 @@ diff -ruN a/libgcc/config/rs6000/gthr-warpos.h b/libgcc/config/rs6000/gthr-warpo
 +/* Should cover at least as much data as the maximum of sizeof(struct SignalSemaphore)
 + * and sizeof(pthread_mutex_t)
 + */
-+typedef struct { char data[60]; } __gthread_mutex_t;
-+typedef struct { char data[60]; } __gthread_recursive_mutex_t;
++typedef struct { char data[60] __attribute__ ((__aligned__ (4))); } __gthread_mutex_t;
++typedef struct { char data[60] __attribute__ ((__aligned__ (4))); } __gthread_recursive_mutex_t;
 +
-+typedef struct { char data[8]; } __gthread_cond_t;
++typedef struct { char data[8] __attribute__ ((__aligned__ (4))); } __gthread_cond_t;
 +
 +typedef int __gthread_t;
 +typedef struct { int seconds; long nanoseconds;} __gthread_time_t;
@@ -4366,10 +4625,12 @@ diff -ruN a/libgcc/config/rs6000/t-gthr-morphos b/libgcc/config/rs6000/t-gthr-mo
 \ No newline at end of file
 diff -ruN a/libgcc/config/rs6000/t-gthr-warpos b/libgcc/config/rs6000/t-gthr-warpos
 --- a/libgcc/config/rs6000/t-gthr-warpos	1970-01-01 01:00:00.000000000 +0100
-+++ b/libgcc/config/rs6000/t-gthr-warpos	2026-12-16 23:49:13.247071267 +0100
-@@ -0,0 +1 @@
++++ b/libgcc/config/rs6000/t-gthr-warpos	2026-12-28 16:09:18.020315333 +0100
+@@ -0,0 +1,4 @@
 +LIB2ADD = $(srcdir)/config/rs6000/gthr-warpos.c
-\ No newline at end of file
++
++# An exception can pass through __gthread_once().
++gthr-warpos$(objext): INTERNAL_CFLAGS += -fexceptions
 diff -ruN a/libgcc/config.host b/libgcc/config.host
 --- a/libgcc/config.host	2026-12-16 23:49:13.197400060 +0100
 +++ b/libgcc/config.host	2026-12-16 23:49:13.263573628 +0100
