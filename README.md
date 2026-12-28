@@ -20,7 +20,7 @@ newlib, libgloss and the C library live in
 | | |
 |---|---|
 | `binutils/0001`–`0012` | adds a `powerpc-amigaos` target to BFD and ld so GNU ld emits hunk executables, two gas fixes, and the fix for alignment padding being mistaken for a fixed-VMA link |
-| `warpos-gthr.patch` | replaces the MorphOS gcc-threads layer with the WarpOS one and fixes four defects in it |
+| `warpos-gthr.patch` | replaces the MorphOS gcc-threads layer with the WarpOS one and fixes seven defects in it |
 | `warpos-target.patch` | adds the `ppc-warpos` gcc target and the built-in specs that make the spec file unnecessary |
 | `warpup-spec-mrelocatable.patch` | for an existing `ppc-morphos` install only — fills the `warpup` spec's empty `*self_spec:` so compiles are `-mrelocatable` by default. Not needed once you build `ppc-warpos-gcc`. |
 | `Makefile.targetlibs` | builds, checks and installs the target runtime libraries (`libgccwos.a`, `libstdc++.a`, `libsupc++.a`) from a configured tree — see [3. the target libraries](#3-the-target-libraries) |
