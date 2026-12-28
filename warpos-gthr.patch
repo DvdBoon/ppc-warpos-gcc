@@ -1,7 +1,7 @@
-WarpOS gcc-threads for gcc 9.2.0 -- rename + seven defect fixes
+WarpOS gcc-threads for gcc 9.2.0 -- rename + eight defect fixes
 ===============================================================
 
-This replaces the MorphOS gcc-threads layer with the WarpOS one and fixes seven
+This replaces the MorphOS gcc-threads layer with the WarpOS one and fixes eight
 defects in it.  Unlike the earlier two-patch series, this patch is cut against
 the **MorphOS original**, so it is reproducible from published sources alone.
 
@@ -63,7 +63,7 @@ a different one.  The WarpOS gthr uses SignalSemaphorePPC
 and TaskPPC through powerpc/powerpc_protos.h and defines __gthread_* directly,
 where the MorphOS file carries a __gthr_morphos_* indirection layer, a dprintf
 debug layer and an embedded #if TESTME self-test.  Without comments and blank
-lines the .c is 721 lines against 1624.  The patch removes the MorphOS .c and .h
+lines the .c is 726 lines against 1624.  The patch removes the MorphOS .c and .h
 and creates the WarpOS ones whole, which is why it is larger than the files it
 produces.
 
@@ -80,7 +80,7 @@ the one remaining "morphos" string on this path -- `gcc -v` reports
 `Thread model: morphos`.  Change it only together with a reconfigure.
 
 
-THE SEVEN DEFECTS FIXED
+THE EIGHT DEFECTS FIXED
 -----------------------
 
 1.  Three functions were declared and never defined -- __gthread_mutex_timedlock,
@@ -128,7 +128,7 @@ THE SEVEN DEFECTS FIXED
     __gthread_cond_timedwait also returned 0 after a timeout; it now returns
     ETIMEDOUT.  Verified on hardware: two threads waking each other for 450
     rounds, 200 on timed waits, 200 with a plain wait and 50 with no signal
-    free; the longest wait was 20 ms and the shell's signal mask was the same
+    free; the longest wait was 40 ms and the shell's signal mask was the same
     before and after.  The old code was not run against this test.
 
 6.  Thread-specific data was never freed.  __gthread_key_delete only cleared the
@@ -158,6 +158,16 @@ THE SEVEN DEFECTS FIXED
     get_id() differs from an empty id, and a condition variable notified and
     then waited on for 200 ms returns a timeout after 220 ms.  The old code was
     not run against these two tests.
+
+8.  __gthread_create used the result of CreateTaskPPC() without a check.  When
+    the library cannot make the task it returns NULL, and the function then
+    wrote through address 0.  It now frees the thread's record and returns
+    EAGAIN, so std::thread throws std::system_error.  Verified on hardware with
+    a test build that asks for a 1 GB stack, which makes the library's own call
+    fail: std::thread throws code 35, 20 more calls return EAGAIN, their records
+    are freed, and a normal thread still starts and joins afterwards.  A control
+    without the free fails that one check.  The old code was not run with a
+    failing call.
 
 Also fixed, found while testing 3: the timed-lock loop drifted past its
 deadline.  It polled AttemptSemaphorePPC and slept WaitTime (0L, 1000),
@@ -2894,8 +2904,8 @@ diff -ruN a/libgcc/config/rs6000/gthr-morphos.h b/libgcc/config/rs6000/gthr-morp
 -#endif /* ! GCC_GTHR_MORPHOS_H */
 diff -ruN a/libgcc/config/rs6000/gthr-warpos.c b/libgcc/config/rs6000/gthr-warpos.c
 --- a/libgcc/config/rs6000/gthr-warpos.c	1970-01-01 01:00:00.000000000 +0100
-+++ b/libgcc/config/rs6000/gthr-warpos.c	2026-12-28 15:14:20.382949111 +0100
-@@ -0,0 +1,1094 @@
++++ b/libgcc/config/rs6000/gthr-warpos.c	2026-12-28 15:41:18.169698069 +0100
+@@ -0,0 +1,1099 @@
 +/**
 + * This is the native implementation of gcc threads abstraction. The advantage
 + * over the pthreads one is that no pthreads.library is needed.
@@ -3638,6 +3648,11 @@ diff -ruN a/libgcc/config/rs6000/gthr-warpos.c b/libgcc/config/rs6000/gthr-warpo
 +  tags[4].ti_Tag = TAG_DONE;                             tags[4].ti_Data = 0;
 +
 +  threadentry->process = CreateTaskPPC(tags);
++  if (!threadentry->process)
++    {
++      FreeVecPPC (threadentry);
++      return EAGAIN;
++    }
 +
 +  ObtainSemaphorePPC (&threadstore->sem);
 +  threadentry->next = threadstore->threads;
