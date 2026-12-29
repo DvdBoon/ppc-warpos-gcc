@@ -129,6 +129,8 @@ Measured with the compiler before and after, unless it says read:
                    memory on an Amiga, so gcc is told that it is valid.
     -woslibs       The driver refused it, because warpos.opt did not have it.
                    It also named -lSDL_Image; the library is libSDL_image.a.
+                   It left out -lwebp, which SDL_image needs: a program that
+                   calls SDL_image did not link.
     -fvec          Did nothing, because the spec tested -vec.
     macros         newlib, __newlib and __newlib__ are defined, not ixemul.
     -mclib=        Anything but newlib is refused.
@@ -1715,7 +1717,7 @@ diff -ruN a/gcc/config/rs6000/warpos.h b/gcc/config/rs6000/warpos.h
 +#define LIBGCC_SPEC "%R/ppc-warpos/lib/libgccwos.a%s"
 +
 +#undef LIB_SPEC
-+#define LIB_SPEC "%{!woslibs:-lgccwos -lm -lglosswos -lcwos -lglosswos -lgccwos} %{woslibs:-lSDL_mixer -lmad -lFLAC -lvorbisfile -lvorbis -logg -lmikmod -lSDL_ttf -lfreetype -lbz2 -lSDL_image -ltiff -lpng -lz -ljpeg -lSDL -lm -lgccwos -lglosswos -lcwos -lglosswos}"
++#define LIB_SPEC "%{!woslibs:-lgccwos -lm -lglosswos -lcwos -lglosswos -lgccwos} %{woslibs:-lSDL_mixer -lmad -lFLAC -lvorbisfile -lvorbis -logg -lmikmod -lSDL_ttf -lfreetype -lbz2 -lSDL_image -lwebp -ltiff -lpng -lz -ljpeg -lSDL -lm -lgccwos -lglosswos -lcwos -lglosswos}"
 +
 +#undef SUBTARGET_EXTRA_SPECS
 +#define SUBTARGET_EXTRA_SPECS \
