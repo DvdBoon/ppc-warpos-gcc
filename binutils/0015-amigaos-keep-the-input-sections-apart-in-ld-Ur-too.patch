@@ -1,0 +1,40 @@
+From 9a970e9a22a404eb9d6db1c5d75eb91a69f700d5 Mon Sep 17 00:00:00 2001
+From: DvdBoon <DvdBoon@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 23:24:37 +0100
+Subject: [PATCH] amigaos: keep the input sections apart in ld -Ur too
+
+ld -Ur has a script of its own, which still put .ctors into .data, so the
+constructors of a C++ object that went through ld -Ur were never run.
+Leave the sections apart there as well, as for ld -r.
+
+The same condition as in AmigaPorts/binutils-gdb pull request 97.
+
+With it, ld -r and ld -Ur give the same programs, byte for byte those that
+were tested on an Amiga for the change before this one.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ ld/scripttempl/amiga.sc | 7 ++++---
+ 1 file changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/ld/scripttempl/amiga.sc b/ld/scripttempl/amiga.sc
+index 86e6a455..c4599d5f 100644
+--- a/ld/scripttempl/amiga.sc
++++ b/ld/scripttempl/amiga.sc
+@@ -3,9 +3,10 @@ OUTPUT_FORMAT("${OUTPUT_FORMAT}")
+ OUTPUT_ARCH(${ARCH})
+ EOF
+ 
+-# Keep input sections separate for -r.  Only the final link knows where
+-# the startup labels, priority lists and exception tables belong.
+-if test -z "$CONSTRUCTING"; then
++# -r and -Ur keep the input sections apart.  Only the final link knows
++# where the startup labels, the constructor and destructor lists and the
++# exception tables go.
++if test "$LD_FLAG" = r || test "$LD_FLAG" = u; then
+   echo 'SECTIONS {}'
+   return
+ fi
+-- 
+2.43.0
+
