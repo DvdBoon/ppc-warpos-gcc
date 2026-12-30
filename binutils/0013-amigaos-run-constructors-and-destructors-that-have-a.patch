@@ -1,0 +1,56 @@
+From 246e50e826eadc83f6a4fd63f890af0b4254f65b Mon Sep 17 00:00:00 2001
+From: DvdBoon <DvdBoon@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 15:47:34 +0100
+Subject: [PATCH] amigaos: run constructors and destructors that have a
+ priority
+
+startupwos.o opens .ctors and .dtors with a label and end.o, linked last,
+closes them with a zero.  The startup code runs what lies between, from
+first to last.  The script placed the numbered sections after the plain
+ones, so behind the zero, and a constructor with an init_priority was
+never run.
+
+Place constructors with a priority right after the label, lowest number
+first, then the plain ones.  Place destructors the other way round, the
+plain ones first.  Match end.o by its exact name: *end.o also matches
+backend.o, whose plain destructors would then run last.
+
+The same change as AmigaPorts/binutils-gdb pull request 97 by Bernie
+Innocenti, with the narrower match that Marlon Beijer tested there.
+
+Tested on an Amiga with constructors and destructors at six and three
+priorities in three files, one of them backend.o: all run, in order.
+Programs without priorities link to the same bytes as before.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ ld/scripttempl/amiga.sc | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/ld/scripttempl/amiga.sc b/ld/scripttempl/amiga.sc
+index f160dff7..33774b6f 100644
+--- a/ld/scripttempl/amiga.sc
++++ b/ld/scripttempl/amiga.sc
+@@ -69,11 +69,17 @@ SECTIONS
+     *(.sdata)
+     *(SORT_BY_NAME(.sdata.*))
+     . = ALIGN(4);
++    /* startupwos.o opens each list with a label and end.o, linked last,
++       closes it with a zero.  The startup code runs the entries from
++       first to last: constructors by ascending init_priority, then the
++       ones without, and destructors the other way round.  */
++    *startupwos.o(.ctors)
++    *(SORT_BY_INIT_PRIORITY(.ctors.*))
+     *(.ctors)
+-    *(SORT_BY_NAME(.ctors.*))
+     . = ALIGN(4);
++    *(EXCLUDE_FILE(end.o */end.o) .dtors)
++    *(REVERSE(SORT_BY_INIT_PRIORITY(.dtors.*)))
+     *(.dtors)
+-    *(SORT_BY_NAME(.dtors.*))
+     ${CONSTRUCTING+CONSTRUCTORS}    
+     *(SORT_BY_NAME(.dlist___EH_FRAME_OBJECT*))
+     *(SORT_BY_NAME(.dlist_*))
+-- 
+2.43.0
+
