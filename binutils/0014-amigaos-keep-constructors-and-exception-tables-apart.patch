@@ -1,0 +1,103 @@
+From 2bf79588e211ca19eeb64086644685b3218a8c76 Mon Sep 17 00:00:00 2001
+From: DvdBoon <DvdBoon@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 20:13:47 +0100
+Subject: [PATCH] amigaos: keep constructors and exception tables apart in ld
+ -r
+
+ld -r put .ctors into .data and .eh_frame into .text.  The final link then
+placed them outside the lists of the startup code: the constructors of a
+C++ object that went through ld -r were never run, without a message.
+
+Keep the input sections separate for -r, only the final link knows where
+they belong.  This is the patch Marlon Beijer wrote in AmigaPorts/binutils-gdb
+pull request 97.
+
+Two more changes were needed here:
+
+* amiga.em compared the output type with 1, which is type_pie, so ld -r
+  used the script for -N.  Use bfd_link_relocatable.
+
+* ld -r leaves R_PPC_NONE in .fixup for a dropped comdat copy.  Accept it,
+  there is nothing to do.  The final link stopped on it.
+
+Tested on an Amiga with programs whose objects went through ld -r once and
+twice: constructors and destructors with and without a priority, 61 static
+objects, exceptions and std::cout in constructors and destructors.
+Ordinary links give the same bytes as before.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ bfd/amigaoslink.c       |  4 ++++
+ ld/emultempl/amiga.em   |  8 ++++----
+ ld/scripttempl/amiga.sc | 10 ++++++++++
+ 3 files changed, 18 insertions(+), 4 deletions(-)
+
+diff --git a/bfd/amigaoslink.c b/bfd/amigaoslink.c
+index 6011af47..f3b79246 100644
+--- a/bfd/amigaoslink.c
++++ b/bfd/amigaoslink.c
+@@ -1061,6 +1061,10 @@ amiga_perform_reloc (
+     {
+       switch (r->howto->type)
+ 	{
++	case 0:					    /* NONE: ld -r leaves it
++						       for a dropped comdat
++						       copy, nothing to do  */
++	  return bfd_reloc_ok;
+ 	case 1:  r->howto = &howto_table[0]; break; /* ADDR32 -> H_ABS32 */
+ 	case 26: r->howto = &howto_table[3]; break; /* REL32  -> H_PC32  */
+ 	  /* The three PPC branch relocations share H_PC26's field exactly:
+diff --git a/ld/emultempl/amiga.em b/ld/emultempl/amiga.em
+index 015440ba..a1bf438d 100644
+--- a/ld/emultempl/amiga.em
++++ b/ld/emultempl/amiga.em
+@@ -244,11 +244,11 @@ cat >>e${EMULATION_NAME}.c <<EOF
+ {
+   *isfile = 0;
+ 
+-  if (link_info.type == 1 && config.build_constructors == true)
++  if (bfd_link_relocatable (&link_info) && config.build_constructors == true)
+     return
+ EOF
+ sed $sc ldscripts/${EMULATION_NAME}.xu                     >> e${EMULATION_NAME}.c
+-echo '  ; else if (link_info.type == 1) return' >> e${EMULATION_NAME}.c
++echo '  ; else if (bfd_link_relocatable (&link_info)) return' >> e${EMULATION_NAME}.c
+ sed $sc ldscripts/${EMULATION_NAME}.xr                     >> e${EMULATION_NAME}.c
+ echo '  ; else if (!config.text_read_only) return'         >> e${EMULATION_NAME}.c
+ sed $sc ldscripts/${EMULATION_NAME}.xbn                    >> e${EMULATION_NAME}.c
+@@ -265,9 +265,9 @@ cat >>e${EMULATION_NAME}.c <<EOF
+ {
+   *isfile = 1;
+ 
+-  if (link_info.type == 1 && config.build_constructors == true)
++  if (bfd_link_relocatable (&link_info) && config.build_constructors == true)
+     return "ldscripts/${EMULATION_NAME}.xu";
+-  else if (link_info.type == 1)
++  else if (bfd_link_relocatable (&link_info))
+     return "ldscripts/${EMULATION_NAME}.xr";
+   else if (!config.text_read_only)
+     return "ldscripts/${EMULATION_NAME}.xbn";
+diff --git a/ld/scripttempl/amiga.sc b/ld/scripttempl/amiga.sc
+index 33774b6f..86e6a455 100644
+--- a/ld/scripttempl/amiga.sc
++++ b/ld/scripttempl/amiga.sc
+@@ -1,6 +1,16 @@
+ cat <<EOF
+ OUTPUT_FORMAT("${OUTPUT_FORMAT}")
+ OUTPUT_ARCH(${ARCH})
++EOF
++
++# Keep input sections separate for -r.  Only the final link knows where
++# the startup labels, priority lists and exception tables belong.
++if test -z "$CONSTRUCTING"; then
++  echo 'SECTIONS {}'
++  return
++fi
++
++cat <<EOF
+ 
+ ${RELOCATING+${LIB_SEARCH_DIRS}}
+ ${STACKZERO+${RELOCATING+${STACKZERO}}}
+-- 
+2.43.0
+
