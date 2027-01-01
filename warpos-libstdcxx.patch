@@ -1,0 +1,89 @@
+libstdc++: ask AmigaDOS whether two files are the same on WarpOS
+===============================================================
+
+std::filesystem compares st_dev and st_ino to see whether two names are the
+same file.  On WarpOS st_ino is fib_DiskKey, and there are disks where that is
+one number for all files of a partition.  There copy_file() and copy() refused
+to overwrite any file with "File exists", and equivalent() was true for files
+that are not the same.
+
+Now equivalent(), copy() and copy_file() first ask __samefile(), which uses
+SameLock(), and compare the numbers only when it can't tell.
+
+Needs __samefile() in libglosswos.a, so a DvdBoon/Newlib_WarpOS that has
+libgloss/samefile.c.  C++ programs must be linked again to get the fix.
+
+Apply after warpos-gthr.patch and warpos-target.patch, with patch -p1.
+
+diff --git a/libstdc++-v3/src/c++17/fs_ops.cc b/libstdc++-v3/src/c++17/fs_ops.cc
+index d806481..47a5716 100644
+--- a/libstdc++-v3/src/c++17/fs_ops.cc
++++ b/libstdc++-v3/src/c++17/fs_ops.cc
+@@ -352,7 +352,7 @@ fs::copy(const path& from, const path& to, copy_options options,
+   f = make_file_status(from_st);
+ 
+   if (exists(t) && !is_other(t) && !is_other(f)
+-      && to_st.st_dev == from_st.st_dev && to_st.st_ino == from_st.st_ino)
++      && fs::equiv_files(from.c_str(), from_st, to.c_str(), to_st))
+     {
+       ec = std::make_error_code(std::errc::file_exists);
+       return;
+@@ -893,7 +893,7 @@ fs::equivalent(const path& p1, const path& p2, error_code& ec) noexcept
+ 	&& h1.info.nFileIndexHigh == h2.info.nFileIndexHigh
+ 	&& h1.info.nFileIndexLow == h2.info.nFileIndexLow;
+ #else
+-      return st1.st_dev == st2.st_dev && st1.st_ino == st2.st_ino;
++      return fs::equiv_files(p1.c_str(), st1, p2.c_str(), st2);
+ #endif
+     }
+   else if (!exists(s1) && !exists(s2))
+diff --git a/libstdc++-v3/src/filesystem/ops-common.h b/libstdc++-v3/src/filesystem/ops-common.h
+index 6dc9b13..db92c2c 100644
+--- a/libstdc++-v3/src/filesystem/ops-common.h
++++ b/libstdc++-v3/src/filesystem/ops-common.h
+@@ -53,6 +53,11 @@
+ # endif
+ #endif
+ 
++#ifdef __WARPOS__
++// In libgloss: 1 if both names are the same file, 0 if not, -1 if not known.
++extern "C" int __samefile(const char*, const char*);
++#endif
++
+ namespace std _GLIBCXX_VISIBILITY(default)
+ {
+ _GLIBCXX_BEGIN_NAMESPACE_VERSION
+@@ -291,6 +296,23 @@ _GLIBCXX_BEGIN_NAMESPACE_FILESYSTEM
+     };
+   }
+ 
++  // Test whether two files are the same file.
++  inline bool
++  equiv_files(const char_type* p1 __attribute__((__unused__)),
++	      const stat_type& st1,
++	      const char_type* p2 __attribute__((__unused__)),
++	      const stat_type& st2) noexcept
++  {
++#ifdef __WARPOS__
++    // AmigaDOS can have one st_ino for all files of a partition, so ask it to
++    // compare the files.
++    const int same = ::__samefile(p1, p2);
++    if (same >= 0)
++      return same;
++#endif
++    return st1.st_dev == st2.st_dev && st1.st_ino == st2.st_ino;
++  }
++
+   inline std::filesystem::copy_options_existing_file
+   copy_file_options(copy_options opt)
+   {
+@@ -364,8 +386,7 @@ _GLIBCXX_BEGIN_NAMESPACE_FILESYSTEM
+ 	    return false;
+ 	  }
+ 
+-	if (to_st->st_dev == from_st->st_dev
+-	    && to_st->st_ino == from_st->st_ino)
++	if (equiv_files(from, *from_st, to, *to_st))
+ 	  {
+ 	    ec = std::make_error_code(std::errc::file_exists);
+ 	    return false;

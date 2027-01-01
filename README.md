@@ -22,6 +22,7 @@ newlib, libgloss and the C library live in
 | `binutils/0001`–`0015` | adds a `powerpc-amigaos` target to BFD and ld so GNU ld emits hunk executables, two gas fixes, the fix for alignment padding being mistaken for a fixed-VMA link, running constructors and destructors that have a priority, and keeping constructors through `ld -r` and `ld -Ur` |
 | `warpos-gthr.patch` | replaces the MorphOS gcc-threads layer with the WarpOS one and fixes fourteen defects in it |
 | `warpos-target.patch` | adds the `ppc-warpos` gcc target and the built-in specs that make the spec file unnecessary; also the order of static destructors |
+| `warpos-libstdcxx.patch` | `std::filesystem`: `copy_file ()`, `copy ()` and `equivalent ()` ask AmigaDOS whether two names are the same file. Needs `libgloss/samefile.c` from Newlib_WarpOS |
 | `warpup-spec-mrelocatable.patch` | for an existing `ppc-morphos` install only — fills the `warpup` spec's empty `*self_spec:` so compiles are `-mrelocatable` by default. Not needed once you build `ppc-warpos-gcc`. |
 | `Makefile.targetlibs` | builds, checks and installs the target runtime libraries (`libgccwos.a`, `libstdc++.a`, `libsupc++.a`) from a configured tree — see [3. the target libraries](#3-the-target-libraries) |
 
@@ -66,6 +67,7 @@ Start from the MorphOS SDK source archive (`sdk-source-*.tar.xz`, directory
     patch -p1    < ../gcc-9-morphos.diff
     patch -p1 -E < ../warpos-gthr.patch
     patch -p1 -E < ../warpos-target.patch
+    patch -p1    < ../warpos-libstdcxx.patch
 
 `-E` is required: a unified diff cannot express a rename, so these patches empty
 the MorphOS files and create the WarpOS ones. The order matters — four files are
